@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NodeSeek Desk</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <div class="brand">
+        <span>NodeSeek Desk</span>
+      </div>
+      <span class="status" id="status-dot"></span>
+    </div>
+
+    <div class="row">
+      <div>
+        <div class="label">NodeSeek Desk 接管模式</div>
+        <div class="sub">仅在 nodeseek.com 生效</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="toggle-enabled">
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="row">
+      <div class="label">外观主题</div>
+      <select id="select-theme" class="select">
+        <option value="dark">深色 (Dark)</option>
+        <option value="light">浅色 (Light)</option>
+        <option value="system">跟随系统</option>
+      </select>
+    </div>
+
+    <div class="row">
+      <div class="label">数据源策略</div>
+      <select id="select-source" class="select">
+        <option value="auto">智能兜底</option>
+        <option value="web">仅网页</option>
+        <option value="rss">仅 RSS</option>
+      </select>
+    </div>
+
+    <div class="actions">
+      <button type="button" class="btn primary" id="open-ns">打开 NodeSeek</button>
+    </div>
+
+    <div class="foot">快捷键：<code>Ctrl+K</code> 搜索 · <code>Alt+N</code> 发帖 · <code>Alt+O</code> 原站</div>
+  </div>
+
+  <script src="../shared/compat.js"></script>
+  <script src="../shared/constants.js"></script>
+  <script src="../shared/storage.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

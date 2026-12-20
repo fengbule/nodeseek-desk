@@ -1,0 +1,1053 @@
+/* Same-origin NodeSeek API client + SSR HTML / RSS / temp-script parsers */
+(() => {
+  const ns = (globalThis.NSCodex = globalThis.NSCodex || {});
+
+  const CSRF_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+
+  function generateCSRFToken(len = 16) {
+    const arr = new Uint8Array(len);
+    crypto.getRandomValues(arr);
+    let out = "";
+    for (let i = 0; i < len; i++) {
+      out += CSRF_CHARS[arr[i] % CSRF_CHARS.length];
+    }
+    return out;
+  }
+
+  function decodeBase64UTF8(b64) {
+    try {
+      const clean = String(b64 || "").trim();
+      if (!clean) return null;
+      const bin = atob(clean);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder("utf-8").decode(bytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function parseTempScript(doc) {
+    const el = doc.querySelector("script#temp-script");
+    if (!el || !el.textContent) return null;
+    const raw = decodeBase64UTF8(el.textContent);
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function formatTimeCN(raw) {
+    if (!raw) return "";
+    let res = String(raw).trim();
+    const lower = res.toLowerCase();
+    if (lower.includes("just now")) return "刚刚";
+    let prefix = "";
+    if (lower.startsWith("edited")) {
+      prefix = "编辑于 ";
+      res = res.substring(6).trim();
+    }
+    if (/^\d{4}-\d{2}-\d{2}/.test(res)) return prefix + res.slice(0, 16).replace("T", " ");
+    const out = res
+      .replace(/(\d+)\s*y(ears?)?/gi, "$1年")
+      .replace(/(\d+)\s*mo(nths?)?/gi, "$1月")
+      .replace(/(\d+)\s*d(ays?)?/gi, "$1天")
+      .replace(/(\d+)\s*h(ours?)?/gi, "$1小时")
+      .replace(/(\d+)\s*min(utes?)?/gi, "$1分钟")
+      .replace(/(\d+)\s*m(?!o)/gi, "$1分钟")
+      .replace(/(\d+)\s*s(econds?)?(?!\w)/gi, "$1秒")
+      .replace(/ago/gi, "前")
+      .replace(/\s+/g, "");
+    return prefix + out;
+  }
+  ns.formatTimeCN = formatTimeCN;
+
+  function extractUserFromDoc(doc) {
+    const data = parseTempScript(doc);
+    if (data && data.user) {
+      const u = data.user;
+      const uid = Number(u.member_id || u.uid || u.id || 0);
+      const name = String(u.member_name || u.username || u.name || "").trim();
+      const uv = u.unViewedCount || null;
+      if (uid || name) {
+        return {
+          signedIn: true,
+          uid,
+          username: name || `UID ${uid}`,
+          avatar: uid ? `${ns.BASE_URL}/avatar/${uid}.png` : "",
+          rank: Number(u.rank || 0),
+          coin: Number(u.coin || 0),
+          unViewedCount: uv
+        };
+      }
+    }
+    // Fallback check from header DOM (strictly ignoring .nsk-new-member-board)
+    const links = doc.querySelectorAll('.user-head a[href*="/space/"], #nsk-right-panel-container .user-card a[href*="/space/"], header a[href*="/space/"]');
+    for (const spaceLink of links) {
+      if (spaceLink.closest(".nsk-new-member-board")) continue;
+      const m = (spaceLink.getAttribute("href") || "").match(/\/space\/(\d+)/);
+      const uid = m ? Number(m[1]) : 0;
+      const name = (spaceLink.textContent || "").trim();
+      if (uid) {
+        return {
+          signedIn: true,
+          uid,
+          username: name || `UID ${uid}`,
+          avatar: `${ns.BASE_URL}/avatar/${uid}.png`,
+          rank: null,
+          coin: 0
+        };
+      }
+    }
+    return { signedIn: false, uid: 0, username: "", avatar: "", rank: null, coin: 0 };
+  }
+
+  function resolveURL(raw) {
+    const v = String(raw || "").trim();
+    if (!v) return "";
+    if (v.startsWith("http://") || v.startsWith("https://")) return v;
+    if (v.startsWith("//")) return "https:" + v;
+    if (v.startsWith("/")) return ns.BASE_URL + v;
+    return `${ns.BASE_URL}/${v}`;
+  }
+
+  function extractInt(text) {
+    const m = String(text || "").replace(/,/g, "").match(/\d+/);
+    return m ? Number(m[0]) : 0;
+  }
+
+  function extractPostID(href) {
+    const m = String(href || "").match(/\/post-(\d+)/);
+    return m ? Number(m[1]) : 0;
+  }
+
+  function extractAuthor(container) {
+    let uid = 0;
+    let name = "";
+    const selectors = [".info-author a", ".author-name", 'a[href*="/space/"]'];
+    for (const sel of selectors) {
+      const links = container.querySelectorAll(sel);
+      for (const link of links) {
+        const href = link.getAttribute("href") || "";
+        const m = href.match(/\/space\/(\d+)/);
+        if (m && !uid) uid = Number(m[1]);
+        const t = (link.textContent || "").trim();
+        if (t) {
+          name = t;
+          if (m) uid = Number(m[1]);
+          break;
+        }
+      }
+      if (name) break;
+    }
+    return { name: name || "坛友", uid };
+  }
+
+  function parseFeedDocument(doc, defaultCat = "all") {
+    const items = [];
+    const seen = new Set();
+    doc.querySelectorAll("ul.post-list:not(.topic-carousel-panel) > li, .post-list-item").forEach((el) => {
+      if (el.closest(".topic-carousel-panel")) return;
+      const titleLink = el.querySelector('.post-title a, a[href*="/post-"]');
+      if (!titleLink) return;
+      const href = titleLink.getAttribute("href") || "";
+      const id = extractPostID(href);
+      if (!id || seen.has(id)) return;
+      const title = (titleLink.textContent || "").trim();
+      if (!title) return;
+      seen.add(id);
+
+      const author = extractAuthor(el);
+      const avatarEl = el.querySelector("img.avatar-normal, .avatar img, img");
+      const avatar = resolveURL((avatarEl && avatarEl.getAttribute("src")) || "");
+
+      let cat = defaultCat;
+      const catEl = el.querySelector('.post-category, a[href*="/categories/"]');
+      if (catEl) {
+        const catHref = catEl.getAttribute("href") || "";
+        const cm = catHref.match(/\/categories\/([a-zA-Z0-9_-]+)/);
+        if (cm) cat = ns.normalizeCategory(cm[1]);
+        else if ((catEl.textContent || "").trim()) cat = ns.normalizeCategory(catEl.textContent);
+      }
+
+      const readMetric = (selectors, iconSel, titleSel) => {
+        const direct = el.querySelector(selectors);
+        if (direct) {
+          const n = extractInt(direct.textContent);
+          if (n > 0 || /^\s*0\s*$/.test(direct.textContent || "")) return n;
+        }
+        const useEl = el.querySelector(iconSel);
+        if (useEl) {
+          const wrap = useEl.closest(".info-item, span, a");
+          if (wrap) return extractInt(wrap.textContent);
+        }
+        const tEl = el.querySelector(titleSel);
+        if (tEl) return extractInt(tEl.textContent);
+        return 0;
+      };
+      const viewsCount = readMetric(
+        ".info-views-count, .info-views, .views-count, .post-views",
+        'use[href="#preview-open"], use[href="#eyes"], use[href="#eye"], use[xlink\\:href="#preview-open"], use[xlink\\:href="#eyes"]',
+        '[title*="浏览"], [title*="view" i]'
+      );
+      const repliesCount = readMetric(
+        ".info-comments-count, .info-comments, .comments-count, .post-comments",
+        'use[href="#comments"], use[href="#comment"], use[xlink\\:href="#comments"], use[xlink\\:href="#comment"]',
+        '[title*="评论"], [title*="回复"], [title*="comment" i]'
+      );
+      const timeEl = el.querySelector("time");
+      const timeRaw = timeEl
+        ? (timeEl.textContent || timeEl.getAttribute("title") || timeEl.getAttribute("datetime") || "").trim()
+        : "";
+      const timeText = formatTimeCN(timeRaw);
+      const timeTitle = timeEl
+        ? (timeEl.getAttribute("title") || timeEl.getAttribute("datetime") || timeRaw).trim()
+        : "";
+
+      // Detect required reading level via #lock icon (from Nodeseek Pro)
+      let reqRank = 0;
+      const lockUse = el.querySelector('use[href="#lock"], use[xlink\\:href="#lock"]');
+      if (lockUse) {
+        const span = lockUse.closest("span");
+        const m = span && (span.textContent || "").match(/\d+/);
+        reqRank = m ? Number(m[0]) : 1;
+      }
+
+      const isPinned = Boolean(el.querySelector('.sticky, .pinned, [title*="置顶"]'));
+      const isFeatured = Boolean(el.querySelector('.featured, .digest, [title*="加精"]'));
+
+      items.push({
+        id,
+        title,
+        category: cat,
+        categoryName: ns.categoryName(cat),
+        author: author.name,
+        authorUID: author.uid,
+        avatar,
+        views: viewsCount,
+        replies: repliesCount,
+        timeText,
+        timeTitle,
+        reqRank,
+        isPinned,
+        isFeatured,
+        url: resolveURL(href),
+        source: "web"
+      });
+    });
+
+    const hasMore = Boolean(doc.querySelector('.nsk-pager a.pager-next:not(.disabled), a.pager-next:not(.disabled), a[rel="next"]'));
+    const user = extractUserFromDoc(doc);
+    return { items, hasMore, user, source: "web" };
+  }
+
+  function findOPContainer(doc, page) {
+    for (const sel of [".content-item.op", ".nsk-post > .content-item", ".post-main"]) {
+      const el = doc.querySelector(sel);
+      if (el && !el.closest(".comments, ul.comments")) return el;
+    }
+    if (page > 1) return null;
+    const all = doc.querySelectorAll(".nsk-post-wrapper .content-item, .content-item");
+    for (const el of all) {
+      if (!el.closest(".comments, ul.comments") && !el.classList.contains("comment-item")) {
+        return el;
+      }
+    }
+    return null;
+  }
+
+  function parsePostDocument(doc, postID, page = 1) {
+    const scriptData = parseTempScript(doc);
+    const postData = (scriptData && scriptData.postData) || null;
+
+    let title = "";
+    const h1 = doc.querySelector("h1.post-title, .nsk-post h1, article h1");
+    if (h1) title = (h1.textContent || "").trim();
+    if (!title && postData && postData.title) title = String(postData.title).trim();
+    if (!title) title = (doc.title || "").replace(/\s*-\s*NodeSeek\s*$/i, "").trim();
+
+    let category = "all";
+    const catEl = doc.querySelector('.post-category, a[href*="/categories/"]');
+    if (catEl) {
+      const cm = (catEl.getAttribute("href") || "").match(/\/categories\/([a-zA-Z0-9_-]+)/);
+      if (cm) category = ns.normalizeCategory(cm[1]);
+    }
+
+    const opEl = findOPContainer(doc, page);
+    let opAuthor = "";
+    let opUID = 0;
+    let opAvatar = "";
+    let opTime = "";
+    let contentHTML = "";
+    if (opEl) {
+      const a = extractAuthor(opEl);
+      opAuthor = a.name;
+      opUID = a.uid;
+      const av = opEl.querySelector("img.avatar-normal, img");
+      opAvatar = resolveURL((av && av.getAttribute("src")) || "");
+      const tm = opEl.querySelector("time");
+      opTime = tm ? (tm.getAttribute("title") || tm.textContent || "").trim() : "";
+      const body = opEl.querySelector("article.post-content, .post-content");
+      contentHTML = ns.sanitizeElementToHTML(body);
+    }
+
+    let opMarkdown = "";
+    const commentIdByFloor = new Map();
+    const commentMetaByFloor = new Map();
+    let opCommentId = Number(
+      (postData && (
+        postData.opCommentId ||
+        postData.comment_id ||
+        postData.commentId ||
+        (postData.op && (postData.op.comment_id || postData.op.commentId))
+      )) || 0
+    );
+    let opVotes = { likes: 0, upvotes: 0, dislikes: 0 };
+
+    if (postData && Array.isArray(postData.comments)) {
+      for (const pc of postData.comments) {
+        const cid = Number(pc.comment_id || pc.commentId || pc.id || 0);
+        const rawFloor =
+          pc.floorIndex !== undefined
+            ? pc.floorIndex
+            : pc.floor_id !== undefined
+            ? pc.floor_id
+            : pc.floor;
+        const fidx = rawFloor !== undefined && rawFloor !== null && rawFloor !== "" ? Number(rawFloor) : NaN;
+        const votes = {
+          likes: Number(pc.like || pc.likes || pc.likeCount || pc.chicken || 0),
+          upvotes: Number(pc.upvote || pc.upvotes || pc.upvoteCount || 0),
+          dislikes: Number(pc.dislike || pc.dislikes || pc.dislikeCount || 0)
+        };
+        if (fidx === 0) {
+          if (cid > 0 && !opCommentId) opCommentId = cid;
+          if (!opMarkdown && pc.markdown) opMarkdown = pc.markdown;
+          opVotes = votes;
+        } else if (!Number.isNaN(fidx) && fidx > 0) {
+          if (cid > 0) commentIdByFloor.set(fidx, cid);
+          commentMetaByFloor.set(fidx, votes);
+        }
+      }
+      if (!opMarkdown && postData.comments[0] && postData.comments[0].markdown && !commentIdByFloor.has(0)) {
+        const firstF = postData.comments[0].floorIndex;
+        if (firstF === undefined || Number(firstF) === 0) opMarkdown = postData.comments[0].markdown;
+      }
+    }
+
+    // Fallback: extract OP (#0) comment ID directly from DOM attributes
+    if (!opCommentId && opEl) {
+      const attrId = Number(opEl.getAttribute("data-comment-id") || 0);
+      const idNum = (opEl.id || "").match(/(\d+)/);
+      const innerCidEl = opEl.querySelector("[data-comment-id]");
+      const innerCid = innerCidEl ? Number(innerCidEl.getAttribute("data-comment-id") || 0) : 0;
+      opCommentId = attrId || innerCid || (idNum ? Number(idNum[1]) : 0);
+    }
+    if (!opCommentId && page === 1) {
+      const domCidEl = doc.querySelector(".nsk-post .content-item[data-comment-id], .nsk-post [data-comment-id]");
+      if (domCidEl && !domCidEl.closest(".comments, ul.comments")) {
+        opCommentId = Number(domCidEl.getAttribute("data-comment-id") || 0);
+      }
+    }
+    if (!opCommentId && postData && Array.isArray(postData.comments) && postData.comments.length > 0 && page === 1) {
+      const c0 = postData.comments[0];
+      const f0 = c0.floorIndex !== undefined ? Number(c0.floorIndex) : 0;
+      if (f0 === 0) opCommentId = Number(c0.comment_id || c0.commentId || c0.id || 0);
+    }
+
+    const comments = [];
+    const seed = (page - 1) * 10;
+    const commentEls = doc.querySelectorAll(".comments .content-item, ul.comments > li, .comment-item");
+    commentEls.forEach((el, idx) => {
+      const body = el.querySelector("article.post-content, .post-content, .comment-content");
+      const html = ns.sanitizeElementToHTML(body);
+      if (!html) return;
+      const a = extractAuthor(el);
+      const av = el.querySelector("img.avatar-normal, img");
+      const avatar = resolveURL((av && av.getAttribute("src")) || "");
+      const tm = el.querySelector("time");
+      const createdAt = tm ? (tm.getAttribute("title") || tm.textContent || "").trim() : "";
+      const timeShort = tm ? formatTimeCN(tm.textContent || createdAt) : "";
+
+      let floor = seed + idx + 1;
+      const flEl = el.querySelector(".floor-link, .floor");
+      if (flEl) {
+        const fm = (flEl.textContent || "").match(/(\d+)/);
+        if (fm) floor = Number(fm[1]) || floor;
+      }
+
+      const idAttr = (el.id || "").match(/(\d+)/);
+      const commentId =
+        Number(el.getAttribute("data-comment-id") || 0) ||
+        commentIdByFloor.get(floor) ||
+        (idAttr ? Number(idAttr[1]) : 0);
+
+      const isOP =
+        Boolean(el.querySelector('.op-badge, .is-op, [title*="楼主"]')) ||
+        (opUID > 0 && a.uid === opUID) ||
+        (opAuthor && opAuthor !== "坛友" && a.name === opAuthor);
+
+      const meta = commentMetaByFloor.get(floor) || { likes: 0, upvotes: 0, dislikes: 0 };
+      comments.push({
+        id: el.id || `floor-${floor}`,
+        commentId,
+        floor,
+        author: a.name,
+        authorUID: a.uid,
+        avatar,
+        isOP,
+        likes: meta.likes,
+        upvotes: meta.upvotes,
+        dislikes: meta.dislikes,
+        contentHTML: html,
+        createdAt,
+        timeShort
+      });
+    });
+
+    let totalPages = page;
+    doc.querySelectorAll(".nsk-pager a, .pager-pos, .pagination a").forEach((el) => {
+      const n = extractInt(el.textContent);
+      if (n > totalPages && n < 5000) totalPages = n;
+    });
+
+    const collected = Boolean(
+      (postData && postData.collected) ||
+        doc.querySelector(".collection-btn.collected, .collected")
+    );
+
+    const user = extractUserFromDoc(doc);
+    return {
+      id: Number(postID),
+      opCommentId,
+      opVotes,
+      title,
+      category,
+      categoryName: ns.categoryName(category),
+      author: opAuthor,
+      authorUID: opUID,
+      avatar: opAvatar,
+      publishedAt: formatTimeCN(opTime),
+      contentHTML,
+      opMarkdown,
+      rank: Number((postData && postData.rank) || 0),
+      collected,
+      collectionCount: Number((postData && postData.collectionCount) || 0),
+      views: Math.max(
+        extractInt((doc.querySelector(".info-views-count, .info-views, .views-count, .post-views") || {}).textContent),
+        Number((postData && (postData.views || postData.viewCount)) || 0)
+      ),
+      replies: Math.max(
+        extractInt((doc.querySelector(".info-comments-count, .info-comments, .comments-count, .post-comments") || {}).textContent),
+        Number((postData && (postData.commentsCount || postData.replyCount)) || 0),
+        comments.length
+      ),
+      page,
+      totalPages,
+      comments,
+      source: "web",
+      url: `${ns.BASE_URL}/post-${postID}-${page}`,
+      user
+    };
+  }
+
+  function parseRSSXML(xml) {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(xml, "text/xml");
+    const items = [];
+    const contents = {};
+    doc.querySelectorAll("item").forEach((el) => {
+      const title = (el.querySelector("title") && el.querySelector("title").textContent || "").trim();
+      const link = (el.querySelector("link") && el.querySelector("link").textContent || "").trim();
+      const id = extractPostID(link);
+      if (!id || !title) return;
+      const catRaw = (el.querySelector("category") && el.querySelector("category").textContent || "").trim();
+      const cat = ns.normalizeCategory(catRaw);
+      const author =
+        (el.getElementsByTagName("dc:creator")[0] && el.getElementsByTagName("dc:creator")[0].textContent) ||
+        (el.querySelector("author") && el.querySelector("author").textContent) ||
+        "坛友";
+      const pubDate = (el.querySelector("pubDate") && el.querySelector("pubDate").textContent || "").trim();
+      const desc = (el.querySelector("description") && el.querySelector("description").textContent || "").trim();
+      let shortTime = pubDate;
+      try {
+        if (pubDate) {
+          const d = new Date(pubDate);
+          if (!isNaN(d.getTime())) {
+            shortTime = `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+          }
+        }
+      } catch (_) {}
+      items.push({
+        id,
+        title,
+        category: cat,
+        categoryName: ns.categoryName(cat),
+        author: author.trim(),
+        authorUID: 0,
+        avatar: "",
+        views: 0,
+        replies: 0,
+        timeText: shortTime,
+        timeTitle: pubDate,
+        isPinned: false,
+        isFeatured: false,
+        url: link || `${ns.BASE_URL}/post-${id}-1`,
+        source: "rss"
+      });
+      if (desc) contents[id] = desc;
+    });
+    return { items, contents };
+  }
+
+  function isChallengeHTML(status, html) {
+    if (status !== 403 && status !== 503) return false;
+    const s = String(html || "").slice(0, 2048).toLowerCase();
+    return s.includes("just a moment") || s.includes("cf-browser-verification") || s.includes("challenges.cloudflare.com");
+  }
+
+  async function fetchHTML(path) {
+    const resp = await fetch(`${ns.BASE_URL}${path}`, {
+      method: "GET",
+      credentials: "same-origin",
+      headers: { Accept: "text/html,application/xhtml+xml" }
+    });
+    const text = await resp.text();
+    if (isChallengeHTML(resp.status, text)) {
+      const err = new Error("触发 Cloudflare 验证，已自动切换/降级");
+      err.code = "CHALLENGE";
+      throw err;
+    }
+    if (!resp.ok) {
+      throw new Error(`请求失败 (HTTP ${resp.status})`);
+    }
+    return new DOMParser().parseFromString(text, "text/html");
+  }
+
+  async function postJSON(path, body, withCSRF = false) {
+    const headers = {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/plain, */*",
+      "X-Requested-With": "XMLHttpRequest"
+    };
+    if (withCSRF) headers["csrf-token"] = generateCSRFToken(16);
+    const resp = await fetch(`${ns.BASE_URL}${path}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers,
+      body: JSON.stringify(body || {})
+    });
+    const text = await resp.text();
+    let json = {};
+    try {
+      json = JSON.parse(text);
+    } catch (_) {
+      throw new Error(`上游返回非 JSON 响应 (HTTP ${resp.status})`);
+    }
+    if (!resp.ok) {
+      throw new Error(json.message || `请求失败 (HTTP ${resp.status})`);
+    }
+    return json;
+  }
+
+  async function getJSON(path) {
+    const resp = await fetch(`${ns.BASE_URL}${path}`, {
+      method: "GET",
+      credentials: "same-origin",
+      headers: { Accept: "application/json, text/plain, */*" }
+    });
+    const text = await resp.text();
+    let json = {};
+    try {
+      json = JSON.parse(text);
+    } catch (_) {
+      throw new Error(`上游返回非 JSON 响应 (HTTP ${resp.status})`);
+    }
+    if (!resp.ok) {
+      throw new Error(json.message || `请求失败 (HTTP ${resp.status})`);
+    }
+    return json;
+  }
+
+  const rssCache = { at: 0, data: null };
+
+  ns.api = {
+    extractUserFromDoc,
+    parseFeedDocument,
+    parsePostDocument,
+
+    async fetchRSS() {
+      if (rssCache.data && Date.now() - rssCache.at < 20000) return rssCache.data;
+      const res = await ns.sendMessage({ type: "NSC_FETCH_RSS" });
+      if (!res || !res.ok) throw new Error((res && res.error) || "RSS 拉取失败");
+      const parsed = parseRSSXML(res.xml);
+      rssCache.at = Date.now();
+      rssCache.data = parsed;
+      return parsed;
+    },
+
+    async fetchFeed(category = "all", page = 1, sourceMode = "auto") {
+      const cat = ns.normalizeCategory(category);
+      if (sourceMode === "rss") {
+        const rss = await this.fetchRSS();
+        const items = cat === "all" ? rss.items : rss.items.filter((i) => i.category === cat);
+        return { items, hasMore: false, source: "rss", user: null };
+      }
+      const path =
+        cat === "all"
+          ? page <= 1
+            ? "/"
+            : `/page-${page}`
+          : page <= 1
+          ? `/categories/${cat}`
+          : `/categories/${cat}/page-${page}`;
+      try {
+        const doc = await fetchHTML(path);
+        return parseFeedDocument(doc, cat);
+      } catch (err) {
+        if (sourceMode === "auto") {
+          const rss = await this.fetchRSS();
+          const items = cat === "all" ? rss.items : rss.items.filter((i) => i.category === cat);
+          return {
+            items,
+            hasMore: false,
+            source: "rss",
+            fallbackNotice: err.message || "网页端暂不可达，已切换至官方 RSS",
+            user: null
+          };
+        }
+        throw err;
+      }
+    },
+
+    async search(query, page = 1) {
+      const q = String(query || "").trim();
+      if (!q) return { items: [], hasMore: false, source: "web" };
+      try {
+        const doc = await fetchHTML(`/search?q=${encodeURIComponent(q)}&page=${page}`);
+        const res = parseFeedDocument(doc, "all");
+        if (res.items.length > 0) return res;
+      } catch (_) {}
+      const rss = await this.fetchRSS();
+      const lq = q.toLowerCase();
+      return {
+        items: rss.items.filter(
+          (i) => i.title.toLowerCase().includes(lq) || i.author.toLowerCase().includes(lq)
+        ),
+        hasMore: false,
+        source: "rss",
+        fallbackNotice: "当前展示来自官方 RSS 的关键词匹配结果"
+      };
+    },
+
+    _postCache: new Map(),
+    _postInflight: new Map(),
+
+    prefetchPost(postID, page = 1) {
+      const key = `${Number(postID)}:${Number(page) || 1}`;
+      const hit = this._postCache.get(key);
+      if (hit && Date.now() - hit.at < 30000) return;
+      if (this._postInflight.has(key)) return;
+      this.fetchPost(postID, page, false).catch(() => {});
+    },
+
+    invalidatePost(postID) {
+      const prefix = `${Number(postID)}:`;
+      for (const k of this._postCache.keys()) {
+        if (k.startsWith(prefix)) this._postCache.delete(k);
+      }
+    },
+
+    async fetchPost(postID, page = 1, bypassCache = false) {
+      const key = `${Number(postID)}:${Number(page) || 1}`;
+      if (!bypassCache) {
+        const hit = this._postCache.get(key);
+        if (hit && Date.now() - hit.at < 30000) return hit.data;
+        if (this._postInflight.has(key)) return await this._postInflight.get(key);
+      }
+
+      const task = (async () => {
+        try {
+          const doc = await fetchHTML(`/post-${postID}-${page}`);
+          const parsed = parsePostDocument(doc, postID, page);
+          if (this._postCache.size > 25) {
+            const first = this._postCache.keys().next().value;
+            this._postCache.delete(first);
+          }
+          this._postCache.set(key, { at: Date.now(), data: parsed });
+          return parsed;
+        } catch (err) {
+          const rss = await this.fetchRSS();
+          const found = rss.items.find((i) => i.id === Number(postID));
+          if (found) {
+            return {
+              id: found.id,
+              title: found.title,
+              category: found.category,
+              categoryName: found.categoryName,
+              author: found.author,
+              authorUID: 0,
+              avatar: "",
+              publishedAt: found.timeTitle || found.timeText,
+              contentHTML: (() => {
+                const frag = ns.sanitizeHTMLToFragment(rss.contents[found.id] || "");
+                const box = document.createElement("div");
+                box.appendChild(frag);
+                return box.innerHTML;
+              })(),
+              opMarkdown: "",
+              rank: 0,
+              collected: false,
+              views: 0,
+              replies: 0,
+              page: 1,
+              totalPages: 1,
+              comments: [],
+              source: "rss",
+              fallbackNotice: "当前正文来自官方 RSS，楼层暂不可用",
+              url: found.url
+            };
+          }
+          throw err;
+        } finally {
+          this._postInflight.delete(key);
+        }
+      })();
+      this._postInflight.set(key, task);
+      return await task;
+    },
+
+    async createComment(postID, content) {
+      const res = await postJSON(
+        "/api/content/new-comment",
+        { postId: Number(postID), content: String(content || "").trim(), mode: "new-comment" },
+        true
+      );
+      if (res.success === false) throw new Error(res.message || "回复发送失败");
+      this.invalidatePost(postID);
+      return res;
+    },
+
+    async createDiscussion({ title, content, category, rank = 0 }) {
+      const cat = ns.normalizeCategory(category);
+      const res = await postJSON(
+        "/api/content/new-discussion",
+        {
+          title: String(title || "").trim(),
+          content: String(content || "").trim(),
+          category: cat === "all" ? "daily" : cat,
+          rank: Number(rank) || 0,
+          mode: "new-discussion"
+        },
+        true
+      );
+      if (res.success === false) throw new Error(res.message || "发帖失败");
+      return res;
+    },
+
+    async editDiscussion({ postId, title, content, rank = 0 }) {
+      const res = await postJSON(
+        "/api/content/edit-discussion",
+        {
+          postId: Number(postId),
+          title: String(title || "").trim(),
+          content: String(content || "").trim(),
+          rank: Number(rank) || 0,
+          mode: "edit-discussion"
+        },
+        true
+      );
+      if (res.success === false) throw new Error(res.message || "编辑失败");
+      this.invalidatePost(postId);
+      return res;
+    },
+
+    async checkIn(random = true) {
+      return await postJSON(`/api/attendance?random=${random ? "true" : "false"}`, {}, false);
+    },
+
+    async voteComment(kind, commentId, add = true, postId = 0) {
+      // kind: "like" (加鸡腿) | "upvote" (免费赞) | "dislike" (踩)
+      const map = {
+        like: "/api/statistics/like",
+        upvote: "/api/statistics/upvote",
+        dislike: "/api/statistics/dislike"
+      };
+      const path = map[kind];
+      if (!path) throw new Error("未知投票类型");
+      const cid = Number(commentId || 0);
+      const pid = Number(postId || 0);
+      if (!cid && !pid) throw new Error("缺少楼层或帖子 ID");
+      const body = cid > 0
+        ? { commentId: cid, action: add ? "add" : "remove" }
+        : { postId: pid, action: add ? "add" : "remove" };
+      const res = await postJSON(path, body, false);
+      if (res && res.success === false) throw new Error(res.message || "操作失败");
+      return res;
+    },
+
+    async toggleCollection(postID, add) {
+      const res = await postJSON(
+        "/api/statistics/collection",
+        { postId: Number(postID), action: add ? "add" : "remove" },
+        false
+      );
+      if (res.success === false) throw new Error(res.message || "收藏操作失败");
+      return res;
+    },
+
+    async fetchCollections(page = 1) {
+      const raw = await getJSON(`/api/statistics/list-collection?page=${page}`);
+      if (raw.success === false) throw new Error(raw.message || "获取收藏失败（请先登录）");
+      const list = raw.collections || raw.data || [];
+      const items = list
+        .map((m) => ({
+          id: Number(m.post_id || m.postId || m.id || 0),
+          title: String(m.title || `主题 #${m.post_id || m.postId || m.id}`).trim(),
+          category: ns.normalizeCategory(m.category || "all"),
+          categoryName: ns.categoryName(m.category || "all"),
+          author: String(m.member_name || m.author || "坛友").trim(),
+          authorUID: 0,
+          avatar: "",
+          views: 0,
+          replies: 0,
+          timeText: String(m.created_at || m.updated_at || "").slice(0, 10),
+          timeTitle: String(m.created_at || ""),
+          isPinned: false,
+          isFeatured: false,
+          url: `${ns.BASE_URL}/post-${m.post_id || m.postId || m.id}-1`,
+          source: "web"
+        }))
+        .filter((i) => i.id > 0);
+      const hasMore = raw.nPage ? page < Number(raw.nPage) : items.length >= 20;
+      return { items, hasMore, source: "web" };
+    },
+
+    async fetchUnreadCount() {
+      try {
+        const raw = await getJSON("/api/notification/unread-count");
+        const u = raw.unreadCount;
+        if (u && typeof u === "object") {
+          const reply = Number(u.reply || 0);
+          const at = Number(u.atMe || u.at || 0);
+          const message = Number(u.message || 0);
+          const all = Number(u.all || 0);
+          return { reply, at, message, total: Math.max(all, reply + at + message) };
+        }
+        return { reply: 0, at: 0, message: 0, total: Number(u || 0) };
+      } catch (_) {
+        return { reply: 0, at: 0, message: 0, total: 0 };
+      }
+    },
+
+    async fetchNotifications(kind = "reply", meUID = 0) {
+      const map = {
+        reply: "/api/notification/reply-to-me/list",
+        at: "/api/notification/at-me/list",
+        message: "/api/notification/message/list"
+      };
+      const raw = await getJSON(map[kind] || map.reply);
+      if (raw.success === false) throw new Error(raw.message || "获取通知失败（请先登录）");
+      const list = kind === "message" ? raw.msgArray || raw.data || [] : raw.data || raw.list || [];
+
+      if (kind === "message") {
+        const seenPeer = new Set();
+        const out = [];
+        for (let idx = 0; idx < list.length; idx++) {
+          const m = list[idx];
+          const senderID = Number(m.sender_id || 0);
+          const receiverID = Number(m.receiver_id || 0);
+          const isFromMe = meUID > 0 && senderID === Number(meUID);
+          const peerUID = isFromMe && receiverID > 0 ? receiverID : senderID;
+          const peerName = isFromMe ? (m.receiver_name || m.sender_name || "私信会话") : (m.sender_name || m.receiver_name || "私信会话");
+          if (peerUID > 0) {
+            if (seenPeer.has(peerUID)) continue;
+            seenPeer.add(peerUID);
+          }
+          const rawId = Number(m.max_id || m.id || 0);
+          const parsedDoc = new DOMParser().parseFromString(`<div>${String(m.content || "")}</div>`, "text/html");
+          const excerpt = ((parsedDoc.body.firstChild && parsedDoc.body.firstChild.textContent) || "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 140);
+          const frag = ns.sanitizeHTMLToFragment(String(m.content || ""));
+          const box = document.createElement("div");
+          box.appendChild(frag);
+          out.push({
+            id: rawId || idx + 1,
+            rawId,
+            kind: "message",
+            actor: peerName,
+            actorUID: peerUID,
+            peerUID,
+            isFromMe,
+            postId: 0,
+            floor: 0,
+            page: 1,
+            title: "站内私信",
+            excerpt,
+            contentHTML: box.innerHTML,
+            read: isFromMe || Boolean(m.viewed || m.read),
+            createdAt: String(m.created_at || "").slice(0, 16).replace("T", " ")
+          });
+        }
+        return out;
+      }
+
+      return list.map((m, idx) => {
+        const rawId = Number(m.id || 0);
+        const postId = Number(m.post_id || 0);
+        const floor = Number(m.floor_id || m.floor || 0);
+        const page = floor > 0 ? Math.floor((floor - 1) / 10) + 1 : 1;
+        const actorUID = Number(m.commenter_id || m.from_member_id || m.sender_id || 0);
+        const parsedExcerpt = new DOMParser().parseFromString(
+          `<div>${String(m.content || m.message || "")}</div>`,
+          "text/html"
+        );
+        const excerpt = ((parsedExcerpt.body.firstChild && parsedExcerpt.body.firstChild.textContent) || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 140);
+        return {
+          id: rawId || idx + 1,
+          rawId,
+          kind,
+          actor: m.commenter_name || m.from_member_name || m.sender_name || m.sender || "坛友",
+          actorUID,
+          peerUID: 0,
+          postId,
+          floor,
+          page,
+          title: m.title || m.post_title || `帖子 #${postId}`,
+          excerpt,
+          read: Boolean(m.viewed || m.read),
+          createdAt: String(m.created_at || "").slice(0, 16).replace("T", " ")
+        };
+      });
+    },
+
+    async markNotificationsRead(kind = "reply", ids = [], all = false) {
+      let path = "/api/notification/reply-to-me/markViewed";
+      let bodyKey = "replys";
+      if (kind === "at") {
+        path = "/api/notification/at-me/markViewed";
+        bodyKey = "atMe";
+      } else if (kind === "message") {
+        path = "/api/notification/message/markViewed";
+        bodyKey = "";
+      }
+      const cleanIds = Array.isArray(ids) ? ids.map(Number).filter((n) => n > 0) : [];
+      if (all || !cleanIds.length || !bodyKey) {
+        return await postJSON(`${path}?all=true`, {}, false);
+      }
+      return await postJSON(path, { [bodyKey]: cleanIds }, false);
+    },
+
+    _userCache: new Map(),
+
+    async fetchUserInfo(uid) {
+      const id = Number(uid);
+      if (!id) return null;
+      const hit = this._userCache.get(id);
+      if (hit && Date.now() - hit.at < 300000) return hit.data;
+      try {
+        const raw = await getJSON(`/api/account/getInfo/${id}?readme=1`);
+        const d = (raw && (raw.detail || raw.data || raw.user || raw)) || {};
+        const joinedAt = String(d.created_at || d.createdAt || "").trim();
+        const info = {
+          uid: Number(d.member_id || id),
+          username: String(d.member_name || d.username || d.name || `UID ${id}`).trim(),
+          avatar: `${ns.BASE_URL}/avatar/${Number(d.member_id || id)}.png`,
+          rank: Number(d.rank || 0),
+          coin: Number(d.coin || 0),
+          nPost: Number(d.nPost || d.postCount || d.posts || 0),
+          nComment: Number(d.nComment || d.commentCount || d.comments || 0),
+          bio: String(d.bio || d.signature || "").trim(),
+          readme: String(d.readme || "").trim(),
+          joinedAt,
+          joinedDate: joinedAt ? joinedAt.slice(0, 10) : "",
+          regDays: ns.calcRegDays(joinedAt)
+        };
+        this._userCache.set(id, { at: Date.now(), data: info });
+        return info;
+      } catch (_) {
+        return null;
+      }
+    },
+
+    async fetchUserDiscussions(uid, page = 1) {
+      const id = Number(uid);
+      if (!id) return { items: [], hasMore: false, page: 1 };
+      const resp = await fetch(`${ns.BASE_URL}/api/content/list-discussions?uid=${id}&page=${page}`, {
+        method: "GET",
+        credentials: "same-origin",
+        headers: {
+          Accept: "application/json, text/plain, */*",
+          Referer: `${ns.BASE_URL}/space/${id}#discussions`
+        }
+      });
+      const raw = await resp.json().catch(() => ({}));
+      if (raw && raw.success === false) {
+        throw new Error(raw.message || "获取用户主题失败");
+      }
+      const list = raw.discussions || raw.data || raw.list || [];
+      const items = list
+        .map((m) => {
+          const postId = Number(m.post_id || m.postId || m.id || 0);
+          if (!postId) return null;
+          const cat = ns.normalizeCategory(m.category || "all");
+          return {
+            id: postId,
+            title: String(m.title || `主题 #${postId}`).trim(),
+            category: cat,
+            categoryName: ns.categoryName(cat),
+            rank: Number(m.rank || 0),
+            createdAt: m.created_at ? String(m.created_at).slice(0, 16).replace("T", " ") : "",
+            timeText: m.created_at ? String(m.created_at).slice(0, 10) : ""
+          };
+        })
+        .filter(Boolean);
+      const hasMore = raw.nPage ? page < Number(raw.nPage) : items.length >= 15;
+      return { items, hasMore, page, totalPages: Number(raw.nPage || 0) };
+    },
+
+    async fetchUserComments(uid, page = 1) {
+      const id = Number(uid);
+      if (!id) return { items: [], hasMore: false, page: 1 };
+      const resp = await fetch(`${ns.BASE_URL}/api/content/list-comments?uid=${id}&page=${page}`, {
+        method: "GET",
+        credentials: "same-origin",
+        headers: {
+          Accept: "application/json, text/plain, */*",
+          Referer: `${ns.BASE_URL}/space/${id}#comments`
+        }
+      });
+      const raw = await resp.json().catch(() => ({}));
+      if (raw && raw.success === false) {
+        throw new Error(raw.message || "获取用户评论失败");
+      }
+      const list = raw.comments || raw.data || raw.list || [];
+      const items = list
+        .map((m) => {
+          const postId = Number(m.post_id || m.postId || 0);
+          if (!postId) return null;
+          const floor = Number(m.floor_id || m.floor || m.floorIndex || 0);
+          const commentPage = floor > 10 ? Math.floor((floor - 1) / 10) + 1 : 1;
+          const excerptRaw = String(m.text || m.content || m.markdown || "").replace(/\s+/g, " ").trim();
+          return {
+            postId,
+            title: String(m.title || `主题 #${postId}`).trim(),
+            rank: Number(m.rank || 0),
+            floor,
+            page: commentPage,
+            excerpt: excerptRaw.slice(0, 160),
+            createdAt: m.created_at ? String(m.created_at).slice(0, 16).replace("T", " ") : ""
+          };
+        })
+        .filter(Boolean);
+      const hasMore = raw.nPage ? page < Number(raw.nPage) : items.length >= 15;
+      return { items, hasMore, page, totalPages: Number(raw.nPage || 0) };
+    }
+  };
+})();
