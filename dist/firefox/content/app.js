@@ -1918,6 +1918,11 @@
       const active = this.shadow.activeElement;
       const isTyping = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT");
       const isMdEditor = active && (active.id === "nsc-reply-input" || active.id === "nsc-new-content" || active.id === "nsc-edit-content");
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && active && active.id === "nsc-dm-reply-input") {
+        e.preventDefault();
+        this.handleSendDMReply();
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && isMdEditor) {
         const lk = e.key.toLowerCase();
@@ -2665,9 +2670,20 @@
               createdAt: ""
             };
             this.state.dmReplyDraft = "";
+            this.state.dmLastError = "";
             this.state.mobileDetail = true;
             this.markNotifRead("message", notifId, false);
             this.renderDetail(false);
+            if (peerUID > 0 && !(this.state.activeDM && this.state.activeDM.isSystem) && ns.api.fetchDMThread) {
+              ns.api.fetchDMThread(peerUID, this.state.user.uid, this.state.activeDM.actor)
+                .then((thread) => {
+                  if (thread && thread.length && this.state.rightMode === "dm" && this.state.activeDM && Number(this.state.activeDM.peerUID) === peerUID) {
+                    this.state.activeDM = Object.assign({}, this.state.activeDM, { actor: this.state.activeDM.actor || thread[thread.length - 1].actor });
+                    this.renderDetail(true);
+                  }
+                })
+                .catch(() => {});
+            }
             break;
           }
 
@@ -4591,7 +4607,7 @@
                 </div>
                 ${bubblesHTML}
                 ${canReplyInline ? `<div class="nsc-dm-composer">
-                  <textarea id="nsc-dm-reply-input" class="nsc-textarea" style="min-height:74px" placeholder="回复 ${esc(dm.actor || "")}...（发送失败时会保留草稿，不会自动跳走）">${esc(this.state.dmReplyDraft || "")}</textarea>
+                  <textarea id="nsc-dm-reply-input" class="nsc-textarea" style="min-height:74px" placeholder="发送私信给 ${esc(dm.actor || "")}（支持 Markdown，Ctrl+Enter 发送）">${esc(this.state.dmReplyDraft || "")}</textarea>
                   ${this.state.dmLastError ? `<div class="nsc-dm-inline-err">
                     <span>${esc(this.state.dmLastError)}</span>
                     <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -4600,9 +4616,9 @@
                     </div>
                   </div>` : ""}
                   <div class="nsc-dm-composer-foot">
-                    <span style="font-size:11.5px;color:var(--fg-muted)">不会自动跳转原站；如需在原站继续对话可点击右侧按钮。</span>
+                    <span style="font-size:11.5px;color:var(--fg-muted)">支持 Markdown 与 Ctrl+Enter 快捷发送（已直连原站私信接口）。</span>
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                      <a class="nsc-btn ghost sm" href="${esc(`${ns.BASE_URL}/notification#/message?mode=talk&to=${dm.peerUID || 0}`)}" target="_blank" rel="noopener noreferrer">${I.external(12)}<span>新标签原站对话</span></a>
+                      <a class="nsc-btn ghost sm" href="${esc(`${ns.BASE_URL}/notification#/message?mode=talk&to=${dm.peerUID || 0}`)}" target="_blank" rel="noopener noreferrer">${I.external(12)}<span>原站对话</span></a>
                       <button type="button" class="nsc-btn primary sm" data-action="dm-send-reply" ${this.state.dmSending ? "disabled" : ""}>${I.reply(13)}<span>${this.state.dmSending ? "发送中..." : "发送私信"}</span></button>
                     </div>
                   </div>
@@ -5925,16 +5941,18 @@
         const ta = this.rootEl.querySelector("#nsc-dm-reply-input");
         if (ta) ta.focus();
       }, 40);
-      // opportunistically load recent DM history if not cached yet
-      if (!cached.length && this.state.user && this.state.user.signedIn) {
+      // Always refresh real conversation history from GET /api/notification/message/with/<uid>
+      if (ns.api.fetchDMThread) {
         try {
-          await ns.api.fetchNotifications("message", this.state.user.uid);
-          if (this.state.rightMode === "dm" && this.state.activeDM && Number(this.state.activeDM.peerUID) === peerUID) {
-            const refreshed = ns.api.getDMThread ? ns.api.getDMThread(peerUID) : [];
-            if (refreshed.length) {
-              this.state.activeDM = refreshed[refreshed.length - 1];
-              this.renderDetail(true);
-            }
+          const refreshed = await ns.api.fetchDMThread(peerUID, this.state.user.uid, name);
+          if (this.state.rightMode === "dm" && this.state.activeDM && Number(this.state.activeDM.peerUID) === peerUID && refreshed.length) {
+            this.state.activeDM = Object.assign({}, this.state.activeDM, {
+              actor: name || this.state.activeDM.actor || `UID ${peerUID}`,
+              createdAt: refreshed[refreshed.length - 1].createdAt || this.state.activeDM.createdAt
+            });
+            this.renderDetail(true);
+            const scroller = this.rootEl.querySelector(".nsc-detail-scroll");
+            if (scroller) scroller.scrollTop = scroller.scrollHeight;
           }
         } catch (_) {}
       }
@@ -6103,11 +6121,44 @@
       this.state.dmLastError = "";
       this.renderDetail(true);
       try {
-        const res = await ns.api.sendDMMessage(dm.peerUID, text);
+        const res = await ns.api.sendDMMessage(dm.peerUID, text, true);
         if (res && res.ok === true) {
           this.state.dmReplyDraft = "";
           this.state.dmLastError = "";
+          // Optimistically append bubble into local thread cache for 0ms feedback
+          const peerID = Number(dm.peerUID);
+          const curThread = ns.api.getDMThread ? ns.api.getDMThread(peerID).slice() : [];
+          const dmInfo = ns.formatDMContent ? ns.formatDMContent(text) : { contentHTML: `<p>${esc(text)}</p>`, excerpt: text.slice(0, 120) };
+          curThread.push({
+            id: Date.now(),
+            rawId: 0,
+            kind: "message",
+            actor: this.state.user.username || "我",
+            actorUID: this.state.user.uid || 0,
+            peerUID: peerID,
+            isFromMe: true,
+            isSystem: false,
+            contentHTML: dmInfo.contentHTML,
+            excerpt: dmInfo.excerpt,
+            read: true,
+            createdAt: ns.beijingNowText(),
+            _ts: Date.now()
+          });
+          if (ns.api._dmThreads) ns.api._dmThreads.set(peerID, curThread);
           this.toast("私信已发送", "success");
+          this.renderDetail(true);
+          const scroller = this.rootEl.querySelector(".nsc-detail-scroll");
+          if (scroller) scroller.scrollTop = scroller.scrollHeight;
+          // Sync real server conversation history in background
+          if (ns.api.fetchDMThread) {
+            ns.api.fetchDMThread(peerID, this.state.user.uid, dm.actor)
+              .then(() => {
+                if (this.state.rightMode === "dm" && this.state.activeDM && Number(this.state.activeDM.peerUID) === peerID) {
+                  this.renderDetail(true);
+                }
+              })
+              .catch(() => {});
+          }
           if (this.state.view === "notifications" && this.state.notifTab === "message") {
             this.loadList(false);
           }
@@ -6115,8 +6166,8 @@
           if (navigator.clipboard) {
             try { await navigator.clipboard.writeText(text); } catch (_) {}
           }
-          this.state.dmLastError = `暂未直发成功（${(res && res.error) || "站点未开放公开直发接口"}）。草稿已自动复制到剪贴板，不会跳离工作台。`;
-          this.toast("未直发成功，草稿已复制（可点新标签去原站发送）", "info");
+          this.state.dmLastError = `私信发送未成功（${(res && res.error) || "请稍后重试"}）。草稿已自动复制到剪贴板，不会跳离工作台。`;
+          this.toast(this.state.dmLastError, "error");
         }
       } catch (err) {
         this.state.dmLastError = err.message || "发送私信失败";
@@ -6124,6 +6175,8 @@
       } finally {
         this.state.dmSending = false;
         this.renderDetail(true);
+        const ta = this.rootEl.querySelector("#nsc-dm-reply-input");
+        if (ta && !this.state.dmLastError) ta.focus();
       }
     }
 

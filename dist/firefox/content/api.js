@@ -1410,19 +1410,118 @@
       return await postJSON(path, { [bodyKey]: cleanIds }, false);
     },
 
-    async sendDMMessage(peerUID, content) {
-      const to = Number(peerUID || 0);
-      const text = String(content || "").trim();
-      const fallbackURL = to ? `/notification#/message?mode=talk&to=${to}` : `/notification#/message?mode=list`;
-      if (!to || !text) throw new Error("收信人或内容不能为空");
+    async fetchDMThread(peerUID, meUID = 0, peerName = "") {
+      const id = Number(peerUID || 0);
+      if (!id) return [];
+      const resp = await fetch(`${ns.BASE_URL}/api/notification/message/with/${id}`, {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: {
+          Accept: "application/json, text/plain, */*"
+        }
+      });
+      const text = await resp.text();
+      let raw = {};
       try {
-        const res = await postJSON("/api/notification/message/send", { to, content: text }, true);
-        if (res && res.success !== false) {
+        raw = JSON.parse(text);
+      } catch (_) {
+        throw new Error(isChallengeHTML(resp.status, text) ? "触发 Cloudflare 验证，请稍后重试" : `获取私信记录失败 (HTTP ${resp.status})`);
+      }
+      if (!resp.ok || (raw && raw.success === false)) {
+        throw new Error((raw && (raw.message || raw.msg)) || `获取私信记录失败 (HTTP ${resp.status})`);
+      }
+      const list = Array.isArray(raw)
+        ? raw
+        : raw.msgArray || raw.messages || raw.talk || raw.data || raw.list || (raw.result && (raw.result.msgArray || raw.result.messages || raw.result.data)) || [];
+      const peerObjName =
+        (raw.talkTo && (raw.talkTo.member_name || raw.talkTo.name)) ||
+        (raw.user && (raw.user.member_name || raw.user.name)) ||
+        peerName ||
+        `UID ${id}`;
+      const me = Number(meUID || 0);
+      const parsed = (Array.isArray(list) ? list : []).map((m, idx) => {
+        const senderID = Number(m.sender_id ?? m.senderId ?? m.from_id ?? m.from_member_id ?? m.fromUid ?? m.senderUid ?? 0);
+        const receiverID = Number(m.receiver_id ?? m.receiverId ?? m.to_id ?? m.to_member_id ?? m.receiverUid ?? 0);
+        const isFromMe =
+          typeof m.isFromMe === "boolean"
+            ? m.isFromMe
+            : typeof m.isSelf === "boolean"
+            ? m.isSelf
+            : senderID > 0 && me > 0
+            ? senderID === me
+            : senderID > 0
+            ? senderID !== id
+            : receiverID === id;
+        const rawContent = String(m.content ?? m.message ?? m.text ?? m.markdown ?? "");
+        const dmInfo = formatDMContent(rawContent);
+        const rawId = Number(m.id ?? m.msg_id ?? m.message_id ?? m.max_id ?? 0);
+        const rawTime = String(m.created_at ?? m.createdAt ?? m.time ?? m.updated_at ?? "");
+        const ts = Date.parse(rawTime) || 0;
+        return {
+          id: rawId || idx + 1,
+          rawId,
+          kind: "message",
+          actor: isFromMe ? (m.sender_name || m.senderName || "我") : (m.sender_name || m.senderName || peerObjName),
+          actorUID: senderID || (isFromMe ? me : id),
+          peerUID: id,
+          isFromMe,
+          isSystem: id === 5230 || /系统通知/.test(peerObjName),
+          postId: dmInfo.postId,
+          floor: dmInfo.floor,
+          page: dmInfo.page,
+          linkedUserUID: dmInfo.linkedUserUID,
+          linkedUserName: dmInfo.linkedUserName,
+          title: "站内私信",
+          excerpt: dmInfo.excerpt,
+          contentHTML: dmInfo.contentHTML,
+          read: true,
+          createdAt: rawTime ? rawTime.slice(0, 16).replace("T", " ") : "",
+          _ts: ts
+        };
+      });
+      parsed.sort((a, b) => {
+        if (a._ts && b._ts && a._ts !== b._ts) return a._ts - b._ts;
+        return (a.rawId || a.id) - (b.rawId || b.id);
+      });
+      this._dmThreads.set(id, parsed);
+      return parsed;
+    },
+
+    async sendDMMessage(peerUID, content, markdown = true) {
+      const receiverUid = Number(peerUID || 0);
+      const text = String(content || "").trim();
+      const fallbackURL = receiverUid ? `/notification#/message?mode=talk&to=${receiverUid}` : `/notification#/message?mode=list`;
+      if (!receiverUid || !text) throw new Error("收信人或内容不能为空");
+      try {
+        // Verified live NodeSeek contract (from Chrome DevTools):
+        // POST /api/notification/message/send { receiverUid, content, markdown: true } (no csrf-token, no x-dynamic-sign)
+        const resp = await fetch(`${ns.BASE_URL}/api/notification/message/send`, {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json, text/plain, */*"
+          },
+          body: JSON.stringify({ receiverUid, content: text, markdown: Boolean(markdown) })
+        });
+        const respText = await resp.text();
+        let res = {};
+        try {
+          res = JSON.parse(respText);
+        } catch (_) {
+          if (isChallengeHTML(resp.status, respText)) {
+            return { ok: false, error: "触发 Cloudflare 验证，请稍后重试", fallbackURL };
+          }
+          return { ok: false, error: `发送响应异常 (HTTP ${resp.status})`, fallbackURL };
+        }
+        if (resp.ok && (!res || res.success !== false)) {
           return { ok: true, res, fallbackURL };
         }
-        return { ok: false, error: (res && res.message) || "接口未确认发送成功", fallbackURL };
+        return { ok: false, error: (res && (res.message || res.msg || res.error)) || `发送失败 (HTTP ${resp.status})`, fallbackURL };
       } catch (err) {
-        return { ok: false, error: err.message || "站点暂未开放应用内直发接口", fallbackURL };
+        return { ok: false, error: err.message || "网络异常，私信发送失败", fallbackURL };
       }
     },
 
