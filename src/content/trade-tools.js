@@ -731,12 +731,14 @@
   // Trade status helpers
   const STATUS_TAG_RE = /[【\[]\s*(已出|不出了|不出|出|已收|不收了|不收|收)\s*[】\]]/;
   function detectTradeType(title, category) {
-    const t = String(title || "");
-    if (/^[【\[]\s*(?:已出|不出了|不出)\s*[】\]]/.test(t)) return "";
-    if (/^[【\[]\s*(?:已收|不收了|不收)\s*[】\]]/.test(t)) return "";
-    if (/^[【\[]\s*出/.test(t) || /\b出\b/.test(t) && category === "trade") return "sell";
-    if (/^[【\[]\s*收/.test(t) || /\b收\b/.test(t) && category === "trade") return "buy";
-    if (category === "trade") return "sell";
+    const t = String(title || "").trim();
+    if (/^[【\[]\s*(?:已出|不出了|不出|已收|不收了|不收|互换|置换|合租|拼车|讨论|求助|问|避雷|曝光)\s*[】\]]/.test(t)) return "";
+    if (/^[【\[]\s*(?:出|卖|出鸡|慢出|明盘出|剩余价值出)/.test(t)) return "sell";
+    if (/^[【\[]\s*(?:收|求|收鸡|求购|诚收|高价收|剩余价值收)/.test(t)) return "buy";
+    if (category === "trade") {
+      if (/(?:^|\s)(?:出鸡|明盘出|剩余价值出|慢出|急出|出个|出一台|出台)/.test(t)) return "sell";
+      if (/(?:^|\s)(?:收鸡|求购|诚收|收个|收一台|收台|剩余价值收)/.test(t)) return "buy";
+    }
     return "";
   }
 

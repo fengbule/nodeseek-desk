@@ -336,13 +336,12 @@
       }
     }
 
-    // Fallback: extract OP (#0) comment ID directly from DOM attributes
+    // Fallback: extract OP (#0) comment ID directly from DOM data attributes (never use floor DOM id)
     if (!opCommentId && opEl) {
       const attrId = Number(opEl.getAttribute("data-comment-id") || 0);
-      const idNum = (opEl.id || "").match(/(\d+)/);
       const innerCidEl = opEl.querySelector("[data-comment-id]");
       const innerCid = innerCidEl ? Number(innerCidEl.getAttribute("data-comment-id") || 0) : 0;
-      opCommentId = attrId || innerCid || (idNum ? Number(idNum[1]) : 0);
+      opCommentId = attrId || innerCid || 0;
     }
     if (!opCommentId && page === 1) {
       const domCidEl = doc.querySelector(".nsk-post .content-item[data-comment-id], .nsk-post [data-comment-id]");
@@ -377,11 +376,10 @@
         if (fm) floor = Number(fm[1]) || floor;
       }
 
-      const idAttr = (el.id || "").match(/(\d+)/);
       const commentId =
         Number(el.getAttribute("data-comment-id") || 0) ||
         commentIdByFloor.get(floor) ||
-        (idAttr ? Number(idAttr[1]) : 0);
+        0;
 
       const isOP =
         Boolean(el.querySelector('.op-badge, .is-op, [title*="楼主"]')) ||
@@ -981,6 +979,87 @@
       }
     },
 
+    async fetchMultipleFeedPages(category = "all", startPage = 1, count = 3, sourceMode = "auto") {
+      const safeCount = Math.max(1, Math.min(5, Number(count) || 3));
+      const base = Math.max(1, Number(startPage) || 1);
+      const pages = [];
+      for (let i = 0; i < safeCount; i++) pages.push(base + i);
+      const settled = await Promise.allSettled(
+        pages.map((p) => this.fetchFeed(category, p, sourceMode === "rss" ? "rss" : "web"))
+      );
+      const seen = new Set();
+      const merged = [];
+      let lastHasMore = false;
+      let lastPage = base;
+      let source = "web";
+      let user = null;
+      let okCount = 0;
+      for (let i = 0; i < settled.length; i++) {
+        const s = settled[i];
+        if (s.status !== "fulfilled" || !s.value) continue;
+        okCount += 1;
+        const r = s.value;
+        lastPage = Math.max(lastPage, pages[i]);
+        lastHasMore = Boolean(r.hasMore);
+        if (r.source) source = r.source;
+        if (r.user && r.user.signedIn && !user) user = r.user;
+        for (const it of r.items || []) {
+          if (!it || !it.id || seen.has(it.id)) continue;
+          seen.add(it.id);
+          merged.push(it);
+        }
+        if (r.source === "rss") break;
+      }
+      if (!okCount) {
+        return await this.fetchFeed(category, base, sourceMode);
+      }
+      return { items: merged, hasMore: lastHasMore, lastPage, fetchedPages: okCount, source, user };
+    },
+
+    _discoverCache: null,
+
+    async fetchDiscoverHub(force = false) {
+      if (!force && this._discoverCache && Date.now() - this._discoverCache.at < 90000) {
+        return this._discoverCache.data;
+      }
+      const [p1Res, p2Res, tradeRes] = await Promise.allSettled([
+        this.fetchFeed("all", 1, "web"),
+        this.fetchFeed("all", 2, "web"),
+        this.fetchFeed("trade", 1, "web")
+      ]);
+      let allItems = [];
+      let source = "web";
+      for (const r of [p1Res, p2Res]) {
+        if (r.status === "fulfilled" && r.value && Array.isArray(r.value.items)) {
+          allItems = allItems.concat(r.value.items);
+        }
+      }
+      let tradeItems =
+        tradeRes.status === "fulfilled" && tradeRes.value && Array.isArray(tradeRes.value.items)
+          ? tradeRes.value.items.slice(0, 30)
+          : [];
+      if (!allItems.length) {
+        const rss = await this.fetchRSS();
+        allItems = rss.items || [];
+        source = "rss";
+        if (!tradeItems.length) tradeItems = allItems.filter((i) => i.category === "trade").slice(0, 30);
+      }
+      const seen = new Set();
+      const deduped = [];
+      for (const it of allItems) {
+        if (!it || !it.id || seen.has(it.id)) continue;
+        seen.add(it.id);
+        deduped.push(it);
+      }
+      const hot = ns.extras ? ns.extras.computeHotRank(deduped) : deduped.slice(0, 25);
+      const lucky = ns.extras
+        ? deduped.filter((it) => ns.extras.isLuckyPostTitle(it.title)).slice(0, 25)
+        : deduped.filter((it) => /抽奖|开奖|lucky/i.test(it.title || "")).slice(0, 25);
+      const data = { hot, trade: tradeItems, lucky, source, updatedAt: Date.now() };
+      this._discoverCache = { at: Date.now(), data };
+      return data;
+    },
+
     async search(query, page = 1) {
       const q = String(query || "").trim();
       if (!q) return { items: [], hasMore: false, source: "web" };
@@ -1202,6 +1281,15 @@
       }
     },
 
+    _dmThreads: new Map(),
+
+    getDMThread(peerUID) {
+      const id = Number(peerUID || 0);
+      if (!id) return [];
+      const arr = this._dmThreads.get(id);
+      return Array.isArray(arr) ? arr : [];
+    },
+
     async fetchNotifications(kind = "reply", meUID = 0) {
       const map = {
         reply: "/api/notification/reply-to-me/list",
@@ -1214,6 +1302,7 @@
 
       if (kind === "message") {
         const seenPeer = new Set();
+        const threadBuckets = new Map();
         const out = [];
         for (let idx = 0; idx < list.length; idx++) {
           const m = list[idx];
@@ -1222,14 +1311,10 @@
           const isFromMe = meUID > 0 && senderID === Number(meUID);
           const peerUID = isFromMe && receiverID > 0 ? receiverID : senderID;
           const peerName = isFromMe ? (m.receiver_name || m.sender_name || "私信会话") : (m.sender_name || m.receiver_name || "私信会话");
-          if (peerUID > 0) {
-            if (seenPeer.has(peerUID)) continue;
-            seenPeer.add(peerUID);
-          }
+          const isSystem = peerUID === 5230 || /系统通知/.test(peerName);
           const rawId = Number(m.max_id || m.id || 0);
           const dmInfo = formatDMContent(m.content || "");
-          const isSystem = peerUID === 5230 || /系统通知/.test(peerName);
-          out.push({
+          const entry = {
             id: rawId || idx + 1,
             rawId,
             kind: "message",
@@ -1248,7 +1333,21 @@
             contentHTML: dmInfo.contentHTML,
             read: isFromMe || Boolean(m.viewed || m.read),
             createdAt: String(m.created_at || "").slice(0, 16).replace("T", " ")
-          });
+          };
+          if (peerUID > 0 && !isSystem) {
+            if (!threadBuckets.has(peerUID)) threadBuckets.set(peerUID, []);
+            threadBuckets.get(peerUID).push(entry);
+          }
+          // Deduplicate non-system peer threads in list; keep every system notification visible
+          if (peerUID > 0 && !isSystem) {
+            if (seenPeer.has(peerUID)) continue;
+            seenPeer.add(peerUID);
+          }
+          out.push(entry);
+        }
+        for (const [puid, arr] of threadBuckets.entries()) {
+          arr.reverse(); // chronological order for chat bubbles
+          this._dmThreads.set(puid, arr);
         }
         return out;
       }
@@ -1296,10 +1395,35 @@
         bodyKey = "";
       }
       const cleanIds = Array.isArray(ids) ? ids.map(Number).filter((n) => n > 0) : [];
-      if (all || !cleanIds.length || !bodyKey) {
+      if (kind === "message") {
+        if (all === true) {
+          return await postJSON(`${path}?all=true`, {}, false);
+        }
+        if (cleanIds.length) {
+          return await postJSON(path, { ids: cleanIds }, false);
+        }
+        return { success: false, skipped: true };
+      }
+      if (all === true || !cleanIds.length || !bodyKey) {
         return await postJSON(`${path}?all=true`, {}, false);
       }
       return await postJSON(path, { [bodyKey]: cleanIds }, false);
+    },
+
+    async sendDMMessage(peerUID, content) {
+      const to = Number(peerUID || 0);
+      const text = String(content || "").trim();
+      const fallbackURL = to ? `/notification#/message?mode=talk&to=${to}` : `/notification#/message?mode=list`;
+      if (!to || !text) throw new Error("收信人或内容不能为空");
+      try {
+        const res = await postJSON("/api/notification/message/send", { to, content: text }, true);
+        if (res && res.success !== false) {
+          return { ok: true, res, fallbackURL };
+        }
+        return { ok: false, error: (res && res.message) || "接口未确认发送成功", fallbackURL };
+      } catch (err) {
+        return { ok: false, error: err.message || "当前环境暂不支持应用内直发私信", fallbackURL };
+      }
     },
 
     _userCache: new Map(),

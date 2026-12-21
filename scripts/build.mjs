@@ -17,6 +17,7 @@ const CONTENT_JS_ORDER = [
   "content/sanitize.js",
   "content/api.js",
   "content/trade-tools.js",
+  "content/extras.js",
   "content/styles.js",
   "content/app.js",
   "content/content.js"
@@ -38,6 +39,7 @@ const USERSCRIPT_JS_ORDER = [
   "content/sanitize.js",
   "content/api.js",
   "content/trade-tools.js",
+  "content/extras.js",
   "content/styles.js",
   "content/app.js",
   "content/content.js"
@@ -168,7 +170,7 @@ function baseManifest() {
   return {
     manifest_version: 3,
     name: "NodeSeek Desk",
-    version: "2.5.2",
+    version: "2.6.0",
     description: "NodeSeek Desk — 将 NodeSeek 升级为极简三栏工作台，仅在 nodeseek.com 生效，支持一键切回原站。",
     icons: {
       16: "icons/icon16.png",
@@ -235,8 +237,8 @@ function buildUserscript() {
   const header = `// ==UserScript==
 // @name         NodeSeek Desk
 // @namespace    https://github.com/fengbule/nodeseek-desk
-// @version      2.5.2
-// @description  NodeSeek Desk — 极简三栏工作台：全板块、出/收鸡模板、价值计算器、抽奖配置与跟踪、交易状态、我的回复标记、呼叫管理、投票卡片、私信直达、NodeImage 自动传图、智能图床防盗链、原生表情、加鸡腿、自动签到与过滤拉黑。
+// @version      2.6.0
+// @description  NodeSeek Desk — 极简三栏工作台：NS 热榜与交易抽奖速览、多页筛选排序、原地预览、多图缩放灯箱、板块自定义排序、信任分评估、签名档开关、最近关闭恢复、出/收鸡模板、价值计算器、抽奖跟踪、交易状态、投票卡片、NodeImage 自动传图、智能防盗链、加鸡腿与自动签到。
 // @author       fengbule
 // @license      MIT
 // @homepageURL  https://github.com/fengbule/nodeseek-desk
@@ -258,6 +260,8 @@ function buildUserscript() {
  * - NodeSeek Issue Templates (by vico): https://github.com/ruoqianfengshao/nodeseek-issue-template
  *   (参考融入：出/收鸡模板、剩余价值与汇率计算器、交易状态切换、抽奖配置与跟踪、我的回复标记、呼叫管理)
  * - Nodeseek Pro: https://greasyfork.org/scripts/567109
+ * - NodeSeek++ / nodeseek-sou / NS Connect / Nodeseek Pro Max / NodeSeek 增强助手 (功能与交互灵感参考)
+ * - NodeImage: https://www.nodeimage.com
  */
 `;
   const parts = USERSCRIPT_JS_ORDER.map((rel) => {

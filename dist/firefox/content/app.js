@@ -232,19 +232,31 @@
 
         histQuery: "",
         histMode: "title", // "title" | "body"
+        histTab: "all", // "all" | "closed"
         histSearching: false,
         histProgress: "",
         histSnippets: {},
 
+        feedFilterOpen: false,
+        feedSort: "default", // "default" | "views" | "replies"
+        feedMaxRank: 0,
+        feedDays: 0,
+        feedMultiLoading: false,
+
+        inlinePreviews: {}, // { [postId]: { open, loading, opText, replies, error } }
+        dmReplyDraft: "",
+        dmSending: false,
+
         floatCalc: null, // { open, x, y, targetId, calc, rates, rateStatus, matchedCount, sourcePostId }
 
         popover: null,
-        modal: null // null | { type: "search" | "new" | "edit" | "settings" | "center" | "lightbox" | "note", ... }
+        modal: null // null | { type: "search" | "new" | "edit" | "settings" | "center" | "lightbox" | "note" | "discover-hub", ... }
       };
 
       this.rootEl = document.createElement("div");
       this.rootEl.className = "nsc-app";
       this.rootEl.dataset.density = prefs.fontSize || "normal";
+      this.rootEl.dataset.hideSig = prefs.hideSignatures ? "1" : "0";
       if (prefs.sidebarCollapsed) this.rootEl.classList.add("sidebar-collapsed");
       this.syncListLayout();
 
@@ -321,6 +333,10 @@
       this.modalHost.addEventListener("paste", this._onModalPaste);
       this.modalHost.addEventListener("drop", this._onModalDrop);
       this.modalHost.addEventListener("dragover", this._onModalDragOver);
+      this.modalHost.addEventListener("wheel", (e) => this.handleLightboxWheel(e), { passive: false });
+      this.modalHost.addEventListener("pointerdown", (e) => this.handleLightboxPointerDown(e));
+      this.modalHost.addEventListener("dblclick", (e) => this.handleLightboxDblClick(e));
+      this.rootEl.addEventListener("change", (e) => this.handleRootChange(e));
       this.popoverHost.addEventListener("click", this._onPopoverClick);
       this.calcHost.addEventListener("click", (e) => this.handleFloatCalcClick(e));
       this.calcHost.addEventListener("input", (e) => this.handleFloatCalcInput(e));
@@ -385,6 +401,7 @@
       this.prefs = nextPrefs;
       this.syncTheme(nextPrefs.theme);
       this.rootEl.dataset.density = nextPrefs.fontSize || "normal";
+      this.rootEl.dataset.hideSig = nextPrefs.hideSignatures ? "1" : "0";
       this.rootEl.classList.toggle("sidebar-collapsed", Boolean(nextPrefs.sidebarCollapsed));
       this.syncListLayout();
       this.render();
@@ -606,7 +623,10 @@
       try {
         let res;
         if (this.state.view === "history") {
-          this.state.items = getHistoryList();
+          this.state.items =
+            this.state.histTab === "closed" && ns.extras
+              ? ns.extras.getRecentlyClosed()
+              : getHistoryList();
           this.state.hasMore = false;
           this.state.listSource = "local";
           this.state.listLoading = false;
@@ -772,6 +792,9 @@
       }
 
       if (Number(postId) !== Number(this.state.postId)) {
+        if (this.state.post && this.state.post.id && ns.extras) {
+          ns.extras.recordRecentlyClosed(this.state.post, this.state.postPage || 1);
+        }
         this.state.postFilter = "";
         this.state.postFilterOpen = false;
       }
@@ -822,11 +845,14 @@
 
     async markNotifRead(kind, rawId = 0, markAll = false) {
       let decremented = 0;
+      let otherUnreadLeft = 0;
       if (this.state.view === "notifications" && this.state.notifTab === kind) {
         for (const it of this.state.items) {
           if (!it.read && (markAll || (rawId > 0 && Number(it.rawId) === Number(rawId)))) {
             it.read = true;
             decremented += 1;
+          } else if (!it.read) {
+            otherUnreadLeft += 1;
           }
         }
       }
@@ -843,14 +869,17 @@
       if (this.state.view === "notifications") this.renderList(true);
 
       try {
-        const res = await ns.api.markNotificationsRead(kind, rawId > 0 ? [rawId] : [], markAll || kind === "message");
-        if (res && res.success === false) {
+        const allowAllFallback = markAll || (kind === "message" && otherUnreadLeft === 0 && Number(this.state.unread.message || 0) === 0);
+        const res = await ns.api.markNotificationsRead(kind, rawId > 0 ? [rawId] : [], markAll);
+        if (res && res.success === false && allowAllFallback) {
           await ns.api.markNotificationsRead(kind, [], true);
         }
       } catch (_) {
-        try {
-          await ns.api.markNotificationsRead(kind, [], true);
-        } catch (__) {}
+        if (markAll) {
+          try {
+            await ns.api.markNotificationsRead(kind, [], true);
+          } catch (__) {}
+        }
       }
       await this.refreshUnread();
     }
@@ -1454,7 +1483,8 @@
       try {
         await ns.api.createComment(this.state.post.id, content);
         const replyPid = Number(this.state.post.id);
-        const estFloor = Number(this.state.post.replies || 0) + 1;
+        const maxLoadedFloor = (this.state.post.comments || []).reduce((mx, c) => Math.max(mx, Number(c.floor || 0)), 0);
+        const estFloor = Math.max(maxLoadedFloor, Number(this.state.post.replies || 0)) + 1;
         if (ns.tradeTools) {
           ns.tradeTools.recordMyReply(replyPid, estFloor);
           const lucky = ns.tradeTools.parseLuckyLinkFromText(this.state.post.opMarkdown || this.state.post.contentHTML || "");
@@ -1858,6 +1888,33 @@
         }
         return;
       }
+      if (this.state.modal && this.state.modal.type === "lightbox") {
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          this.stepLightbox(-1);
+          return;
+        }
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          this.stepLightbox(1);
+          return;
+        }
+        if (e.key === "+" || e.key === "=") {
+          e.preventDefault();
+          this.zoomLightbox(0.25);
+          return;
+        }
+        if (e.key === "-") {
+          e.preventDefault();
+          this.zoomLightbox(-0.25);
+          return;
+        }
+        if (e.key === "0") {
+          e.preventDefault();
+          this.resetLightboxZoom();
+          return;
+        }
+      }
       const active = this.shadow.activeElement;
       const isTyping = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT");
       const isMdEditor = active && (active.id === "nsc-reply-input" || active.id === "nsc-new-content" || active.id === "nsc-edit-content");
@@ -2006,6 +2063,20 @@
           if (!target.value.trim()) this.state.histSnippets = {};
           this.renderHistListBodyOnly();
         }
+      } else if (target && target.id === "nsc-dm-reply-input") {
+        this.state.dmReplyDraft = target.value;
+      }
+    }
+
+    handleRootChange(e) {
+      const t = e.target;
+      if (!t) return;
+      if (t.id === "nsc-ff-rank") {
+        this.state.feedMaxRank = Number(t.value || 0);
+        this.renderList(false);
+      } else if (t.id === "nsc-ff-days") {
+        this.state.feedDays = Number(t.value || 0);
+        this.renderList(false);
       }
     }
 
@@ -2205,13 +2276,31 @@
       }
 
       if (e.target.tagName === "IMG" && e.target.closest(".nsc-prose") && !e.target.classList.contains("sticker") && !e.target.classList.contains("nq-badge")) {
-        this.state.modal = { type: "lightbox", src: e.target.src };
+        const scope = e.target.closest(".nsc-thread-container, .nsc-dm-wrap, .nsc-profile-wrap") || e.target.closest(".nsc-prose");
+        const allImgs = Array.from(scope.querySelectorAll(".nsc-prose img"))
+          .filter((im) => !im.classList.contains("sticker") && !im.classList.contains("nq-badge") && im.src);
+        const images = allImgs.map((im) => ({
+          src: im.currentSrc || im.src,
+          alt: im.alt || "",
+          refPol: im.getAttribute("referrerpolicy") || (ns.resolveImageReferrerPolicy ? ns.resolveImageReferrerPolicy(im.src) : "origin")
+        }));
+        const idx = Math.max(0, allImgs.indexOf(e.target));
+        this.state.modal = {
+          type: "lightbox",
+          src: images[idx] ? images[idx].src : e.target.src,
+          images: images.length ? images : [{ src: e.target.src, alt: e.target.alt || "", refPol: "origin" }],
+          index: idx,
+          zoom: 1,
+          tx: 0,
+          ty: 0
+        };
         this.renderModal();
         return;
       }
 
       const btn = e.target.closest("[data-action]");
       if (!btn) return;
+      if (e.target.closest("[data-preview-stop]") && btn.classList.contains("nsc-thread-item")) return;
       const action = btn.dataset.action;
 
       switch (action) {
@@ -2504,6 +2593,57 @@
           this.state.histProgress = "";
           this.renderList(false);
           break;
+        case "hist-tab":
+          this.state.histTab = btn.dataset.tab === "closed" ? "closed" : "all";
+          this.state.histQuery = "";
+          this.state.histSnippets = {};
+          this.state.histProgress = "";
+          this.loadList(false);
+          break;
+        case "closed-clear":
+          if (ns.extras) ns.extras.clearRecentlyClosed();
+          this.toast("已清空最近关闭记录", "info");
+          this.loadList(false);
+          break;
+        case "toggle-feed-filter":
+          this.state.feedFilterOpen = !this.state.feedFilterOpen;
+          this.renderList(true);
+          break;
+        case "feed-sort":
+          this.state.feedSort = btn.dataset.sort || "default";
+          this.renderList(false);
+          break;
+        case "feed-filter-reset":
+          this.state.feedSort = "default";
+          this.state.feedMaxRank = 0;
+          this.state.feedDays = 0;
+          this.renderList(false);
+          break;
+        case "feed-multi-fetch":
+          this.handleMultiFetchFeed(Number(btn.dataset.count || 3));
+          break;
+        case "toggle-inline-preview":
+          e.stopPropagation();
+          this.toggleInlinePreview(Number(btn.dataset.id || 0));
+          break;
+        case "open-discover-hub":
+          this.openDiscoverHub(btn.dataset.tab || "hot");
+          break;
+        case "dm-send-reply":
+          this.handleSendDMReply();
+          break;
+        case "dm-copy-draft": {
+          const text = String(this.state.dmReplyDraft || "").trim();
+          if (text && navigator.clipboard) {
+            navigator.clipboard.writeText(text).then(() => this.toast("已复制私信草稿", "success")).catch(() => {});
+          }
+          break;
+        }
+        case "open-tip-transfer": {
+          const uid = Number(btn.dataset.uid || 0);
+          window.open(`${ns.BASE_URL}${uid ? `/space/${uid}` : "/credit"}`, "_blank", "noopener");
+          break;
+        }
         case "open-post": {
           const pid = Number(btn.dataset.id);
           const ppage = Number(btn.dataset.page || 1);
@@ -2522,8 +2662,9 @@
               excerpt: "",
               createdAt: ""
             };
+            this.state.dmReplyDraft = "";
             this.state.mobileDetail = true;
-            this.markNotifRead("message", notifId, true);
+            this.markNotifRead("message", notifId, false);
             this.renderDetail(false);
             break;
           }
@@ -2833,6 +2974,10 @@
         const uid = Number(btn.dataset.uid || 0);
         this.closePopover();
         if (uid) this.onSwitchOriginal(`/space/${uid}`);
+      } else if (act === "open-tip-transfer") {
+        const uid = Number(btn.dataset.uid || 0);
+        this.closePopover();
+        window.open(`${ns.BASE_URL}${uid ? `/space/${uid}` : "/credit"}`, "_blank", "noopener");
       } else if (act === "go-login") {
         this.closePopover();
         this.onSwitchOriginal("/signIn.html");
@@ -2922,6 +3067,7 @@
         this.renderModal();
         return;
       }
+      if (e.target && e.target.id === "nsc-lb-img") return;
       const btn = e.target.closest("[data-modal-action]");
       if (!btn) return;
       const act = btn.dataset.modalAction;
@@ -2930,6 +3076,70 @@
         this.closePopover();
         this.state.modal = null;
         this.renderModal();
+        return;
+      }
+
+      if (act === "lb-prev") { this.stepLightbox(-1); return; }
+      if (act === "lb-next") { this.stepLightbox(1); return; }
+      if (act === "lb-zoom-in") { this.zoomLightbox(0.3); return; }
+      if (act === "lb-zoom-out") { this.zoomLightbox(-0.3); return; }
+      if (act === "lb-zoom-reset") { this.resetLightboxZoom(); return; }
+      if (act === "lb-download") { this.downloadLightboxImage(); return; }
+
+      if (act === "hub-tab" && this.state.modal && this.state.modal.type === "discover-hub") {
+        this.state.modal.tab = btn.dataset.tab || "hot";
+        this.renderModal();
+        return;
+      }
+      if (act === "hub-refresh" && this.state.modal && this.state.modal.type === "discover-hub") {
+        this.loadDiscoverHubData(true);
+        return;
+      }
+      if (act === "hub-open-post" && this.state.modal && this.state.modal.type === "discover-hub") {
+        const pid = Number(btn.dataset.id || 0);
+        this.state.modal = null;
+        this.renderModal();
+        if (pid > 0) this.openPost(pid, 1);
+        return;
+      }
+
+      if (act === "cat-move-up" || act === "cat-move-down" || act === "cat-toggle-hide" || act === "cat-reset-order") {
+        const m = this.state.modal;
+        if (!m || m.type !== "settings") return;
+        const slug = btn.dataset.slug || "";
+        const curOrdered = ns.extras ? ns.extras.getOrderedCategories(m._catDraft || this.prefs, true) : ns.CATEGORIES.map((c) => Object.assign({}, c, { hidden: false }));
+        const order = curOrdered.map((c) => c.slug);
+        const hidden = new Set(curOrdered.filter((c) => c.hidden).map((c) => c.slug));
+        if (act === "cat-reset-order") {
+          m._catDraft = { categoryOrder: [], hiddenCategories: [] };
+        } else if (act === "cat-toggle-hide" && slug && slug !== "all") {
+          if (hidden.has(slug)) hidden.delete(slug);
+          else hidden.add(slug);
+          m._catDraft = { categoryOrder: order, hiddenCategories: Array.from(hidden) };
+        } else if (act === "cat-move-up" && slug) {
+          const i = order.indexOf(slug);
+          if (i > 0) { const tmp = order[i - 1]; order[i - 1] = order[i]; order[i] = tmp; }
+          m._catDraft = { categoryOrder: order, hiddenCategories: Array.from(hidden) };
+        } else if (act === "cat-move-down" && slug) {
+          const i = order.indexOf(slug);
+          if (i >= 0 && i < order.length - 1) { const tmp = order[i + 1]; order[i + 1] = order[i]; order[i] = tmp; }
+          m._catDraft = { categoryOrder: order, hiddenCategories: Array.from(hidden) };
+        }
+        const catBox = this.modalHost.querySelector(".nsc-cat-mgr-list");
+        if (catBox && ns.extras) {
+          catBox.innerHTML = ns.extras.getOrderedCategories(m._catDraft || this.prefs, true).map((c, idx, arr) => `<div class="nsc-cat-mgr-row">
+            <span class="nsc-cat-mgr-left">
+              <input type="checkbox" data-modal-action="cat-toggle-hide" data-slug="${c.slug}" ${c.hidden ? "" : "checked"} ${c.slug === "all" ? "disabled" : ""} title="${c.slug === "all" ? "广场不可隐藏" : "显示/隐藏此板块"}">
+              <span style="color:${c.hidden ? "var(--fg-muted)" : "var(--fg)"}">${esc(c.name)}</span>
+            </span>
+            <span class="nsc-cat-mgr-btns">
+              <button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px" data-modal-action="cat-move-up" data-slug="${c.slug}" ${idx === 0 ? "disabled" : ""}>↑</button>
+              <button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px" data-modal-action="cat-move-down" data-slug="${c.slug}" ${idx === arr.length - 1 ? "disabled" : ""}>↓</button>
+            </span>
+          </div>`).join("");
+        } else {
+          this.renderModal();
+        }
         return;
       }
 
@@ -3218,10 +3428,16 @@
         const enableAdminCall = this.modalHost.querySelector("#nsc-set-admincall").checked;
         const enableTradeStatus = this.modalHost.querySelector("#nsc-set-tradestatus").checked;
         const enableRepliedBadge = this.modalHost.querySelector("#nsc-set-replied").checked;
-        ns.savePrefs({ theme, palette, fontSize, sourceMode, autoLoad, openInNewTab, autoCheckin, autoCheckinMode, nodeImageKey, watchEnabled, watchKeywords, enableTradeTemplates, enableCalculator, enableLuckyTools, enableAdminCall, enableTradeStatus, enableRepliedBadge }).then((p) => {
+        const hideSigEl = this.modalHost.querySelector("#nsc-set-hidesig");
+        const hideSignatures = hideSigEl ? hideSigEl.checked : Boolean(this.prefs.hideSignatures);
+        const catDraft = this.state.modal && this.state.modal._catDraft;
+        const categoryOrder = catDraft ? catDraft.categoryOrder : (this.prefs.categoryOrder || []);
+        const hiddenCategories = catDraft ? catDraft.hiddenCategories : (this.prefs.hiddenCategories || []);
+        ns.savePrefs({ theme, palette, fontSize, sourceMode, autoLoad, openInNewTab, autoCheckin, autoCheckinMode, nodeImageKey, watchEnabled, watchKeywords, enableTradeTemplates, enableCalculator, enableLuckyTools, enableAdminCall, enableTradeStatus, enableRepliedBadge, hideSignatures, categoryOrder, hiddenCategories }).then((p) => {
           this.prefs = p;
           this.syncTheme(p.theme);
           this.rootEl.dataset.density = p.fontSize || "normal";
+          this.rootEl.dataset.hideSig = p.hideSignatures ? "1" : "0";
           ns.sendMessage({ type: "NSC_SYNC_ALARM" }).catch(() => {});
           this.state.modal = null;
           this.state.page = 1;
@@ -3744,7 +3960,8 @@
       const wsCollapsed = Boolean(navCollapse.workspace);
       const psCollapsed = Boolean(navCollapse.personal);
 
-      const catsHTML = ns.CATEGORIES.map((c) => {
+      const orderedCats = ns.extras ? ns.extras.getOrderedCategories(this.prefs, false) : ns.CATEGORIES;
+      const catsHTML = orderedCats.map((c) => {
         const active = this.state.view === "feed" && this.state.category === c.slug;
         return `<button type="button" class="nsc-nav-item ${active ? "active" : ""}" data-action="cat" data-slug="${c.slug}">
           <span class="nav-left"><span class="nav-cat-ico">${I.catIcon ? I.catIcon(c.slug, 14) : `<span class="nsc-cat-dot" style="background:${c.dot}"></span>`}</span><span>${esc(c.name)}</span></span>
@@ -3790,6 +4007,10 @@
           </button>
           <button type="button" class="nsc-nav-item ${this.state.view === "collections" ? "active" : ""}" data-action="view-collections">
             <span class="nav-left">${I.bookmark(14)}<span>官方收藏</span></span>
+          </button>
+          <button type="button" class="nsc-nav-item" data-action="open-discover-hub" data-tab="hot" title="NS 热榜、最新交易与最新抽奖速览（点击按需拉取）">
+            <span class="nav-left">${I.sparkle ? I.sparkle(14) : I.star(14)}<span>热榜与速览</span></span>
+            <span class="nsc-mono" style="font-size:10px;color:var(--amber)">HOT</span>
           </button>
           <button type="button" class="nsc-nav-item ${this.state.view === "history" ? "active" : ""}" data-action="view-history">
             <span class="nav-left">${I.history(14)}<span>浏览历史</span></span>
@@ -3865,12 +4086,15 @@
       const isHL = this.isHighlighted(it);
       const snips = snippetMap || this.state.colSnippets;
       const snippet = colQ && snips ? snips[it.id] || "" : "";
+      const prev = this.state.inlinePreviews && this.state.inlinePreviews[it.id];
+      const hasOpenPreview = Boolean(prev && prev.open);
       const cls = [
         "nsc-thread-item",
         active ? "active" : "",
         isVisited ? "is-visited" : "",
         isLocked ? "is-locked" : "",
-        isHL ? "is-highlighted" : ""
+        isHL ? "is-highlighted" : "",
+        hasOpenPreview ? "has-preview" : ""
       ]
         .filter(Boolean)
         .join(" ");
@@ -3889,6 +4113,7 @@
             ${friend ? `<span class="nsc-friend-badge">${I.star(9)}${esc(friend.note)}</span>` : ""}
           </span>
           <span class="nsc-meta-right">
+            <button type="button" class="nsc-inline-preview-btn ${hasOpenPreview ? "active" : ""}" data-action="toggle-inline-preview" data-id="${it.id}" title="${hasOpenPreview ? "收起预览" : "原地预览正文与前2条回复"}">${hasOpenPreview ? "收起" : "预览"}</button>
             ${
               it.source !== "local" && it.source !== "rss"
                 ? `<span class="nsc-stat" title="${Number(it.views || 0)} 次浏览">${I.eye(11)}${fmtCount(it.views)}</span><span class="nsc-stat" title="${Number(it.replies || 0)} 条评论">${I.message(11)}${fmtCount(it.replies)}</span>`
@@ -3899,6 +4124,7 @@
             ${it.timeText ? `<span>${esc(it.timeText)}</span>` : ""}
           </span>
         </div>
+        ${hasOpenPreview ? this.buildInlinePreviewHTML(it.id, prev) : ""}
       </div>`;
     }
 
@@ -3973,7 +4199,12 @@
               </div>
             </div>`
           : this.state.view === "history"
-          ? `<div class="nsc-col-search-bar">
+          ? `<div class="nsc-tabs">
+              <button type="button" class="nsc-tab ${this.state.histTab !== "closed" ? "active" : ""}" data-action="hist-tab" data-tab="all">全部历史</button>
+              <button type="button" class="nsc-tab ${this.state.histTab === "closed" ? "active" : ""}" data-action="hist-tab" data-tab="closed">最近关闭</button>
+              ${this.state.histTab === "closed" ? `<button type="button" class="nsc-tab" data-action="closed-clear" title="清空最近关闭记录">清空</button>` : ""}
+            </div>
+            <div class="nsc-col-search-bar">
               <div class="nsc-col-search-row">
                 <input id="nsc-hist-search-input" class="nsc-input" type="search" value="${esc(this.state.histQuery || "")}" placeholder="${this.state.histMode === "body" ? "搜索历史标题与正文（Enter 开始）" : "筛选历史标题..."}">
                 ${this.state.histQuery ? `<button type="button" class="nsc-btn ghost icon-only" style="width:28px;height:28px" data-action="hist-clear" title="清除">${I.close(13)}</button>` : ""}
@@ -3985,6 +4216,34 @@
                   <button type="button" class="nsc-btn sm ${this.state.histMode === "body" ? "active" : "ghost"}" style="height:22px;padding:0 7px;font-size:11px" data-action="hist-mode" data-mode="body">含正文</button>
                 </div>
                 <span id="nsc-hist-progress">${esc(this.state.histProgress || "")}</span>
+              </div>
+            </div>`
+          : (this.state.view === "feed" || this.state.view === "search") && this.state.feedFilterOpen
+          ? `<div class="nsc-feed-filter-bar">
+              <div class="nsc-ff-row">
+                <span style="color:var(--fg-muted);font-size:10.5px">排序</span>
+                <button type="button" class="nsc-ff-chip ${this.state.feedSort === "default" ? "active" : ""}" data-action="feed-sort" data-sort="default">默认</button>
+                <button type="button" class="nsc-ff-chip ${this.state.feedSort === "views" ? "active" : ""}" data-action="feed-sort" data-sort="views">浏览↓</button>
+                <button type="button" class="nsc-ff-chip ${this.state.feedSort === "replies" ? "active" : ""}" data-action="feed-sort" data-sort="replies">评论↓</button>
+                ${(this.state.feedSort !== "default" || this.state.feedMaxRank > 0 || this.state.feedDays > 0) ? `<button type="button" class="nsc-ff-chip" data-action="feed-filter-reset" style="margin-left:auto">重置</button>` : ""}
+              </div>
+              <div class="nsc-ff-row">
+                <select id="nsc-ff-rank" class="nsc-ff-select" title="按阅读等级上限过滤">
+                  <option value="0" ${!this.state.feedMaxRank ? "selected" : ""}>等级不限</option>
+                  <option value="1" ${this.state.feedMaxRank === 1 ? "selected" : ""}>≤ Lv1</option>
+                  <option value="2" ${this.state.feedMaxRank === 2 ? "selected" : ""}>≤ Lv2</option>
+                  <option value="3" ${this.state.feedMaxRank === 3 ? "selected" : ""}>≤ Lv3</option>
+                  <option value="4" ${this.state.feedMaxRank === 4 ? "selected" : ""}>≤ Lv4</option>
+                  <option value="5" ${this.state.feedMaxRank === 5 ? "selected" : ""}>≤ Lv5</option>
+                </select>
+                <select id="nsc-ff-days" class="nsc-ff-select" title="按发布时间过滤">
+                  <option value="0" ${!this.state.feedDays ? "selected" : ""}>时间不限</option>
+                  <option value="1" ${this.state.feedDays === 1 ? "selected" : ""}>1 天内</option>
+                  <option value="3" ${this.state.feedDays === 3 ? "selected" : ""}>3 天内</option>
+                  <option value="7" ${this.state.feedDays === 7 ? "selected" : ""}>7 天内</option>
+                  <option value="30" ${this.state.feedDays === 30 ? "selected" : ""}>30 天内</option>
+                </select>
+                ${this.state.view === "feed" ? `<button type="button" class="nsc-ff-chip" data-action="feed-multi-fetch" data-count="3" ${this.state.feedMultiLoading ? "disabled" : ""} style="margin-left:auto" title="一次性追加拉取 3 页帖子用于排序筛选">${this.state.feedMultiLoading ? "拉取中..." : "+3页"}</button><button type="button" class="nsc-ff-chip" data-action="feed-multi-fetch" data-count="5" ${this.state.feedMultiLoading ? "disabled" : ""} title="一次性追加拉取 5 页帖子">+5页</button>` : ""}
               </div>
             </div>`
           : "";
@@ -4025,15 +4284,22 @@
         const activeSearchMode = this.state.view === "history" ? this.state.histMode : this.state.colMode;
         const activeSnippets = this.state.view === "history" ? this.state.histSnippets : this.state.colSnippets;
         const colQ = activeSearchQ.toLowerCase();
-        const visibleItems = colQ
+        let visibleItems = colQ
           ? this.state.items.filter((it) => {
               if (String(it.title || "").toLowerCase().includes(colQ)) return true;
               if (activeSearchMode === "body" && activeSnippets && activeSnippets[it.id]) return true;
               return false;
             })
           : this.state.items;
+        if ((this.state.view === "feed" || this.state.view === "search") && ns.extras && (this.state.feedSort !== "default" || this.state.feedMaxRank > 0 || this.state.feedDays > 0)) {
+          visibleItems = ns.extras.filterAndSortFeed(visibleItems, {
+            sort: this.state.feedSort,
+            maxRank: this.state.feedMaxRank,
+            days: this.state.feedDays
+          });
+        }
         if (!visibleItems.length) {
-          bodyHTML = `<div class="nsc-empty" style="height:220px"><p style="margin:0">${colQ ? (this.state.view === "history" ? "没有匹配的历史记录" : "没有匹配的收藏") : "暂无内容"}</p></div>`;
+          bodyHTML = `<div class="nsc-empty" style="height:220px"><p style="margin:0">${colQ ? (this.state.view === "history" ? "没有匹配的历史记录" : "没有匹配的收藏") : (this.state.feedMaxRank || this.state.feedDays ? "当前筛选条件下暂无帖子" : "暂无内容")}</p></div>`;
         } else {
         bodyHTML = visibleItems.map((it) => this.buildThreadItemHTML(it, visited, myRank, activeSearchQ, activeSnippets)).join("");
         }
@@ -4049,6 +4315,7 @@
             <span class="nsc-source-pill ${this.state.listSource === "rss" ? "rss" : ""}" data-action="toggle-source" style="cursor:pointer" title="点击切换数据源模式">${esc(this.state.listSource)}</span>
           </div>
           <div class="nsc-list-actions">
+            ${(this.state.view === "feed" || this.state.view === "search") ? `<button type="button" class="nsc-btn ghost icon-only ${this.state.feedFilterOpen || this.state.feedSort !== "default" || this.state.feedMaxRank > 0 || this.state.feedDays > 0 ? "active" : ""}" data-action="toggle-feed-filter" title="筛选 / 排序 / 多页拉取">${I.sort ? I.sort(13) : "⇅"}</button>` : ""}
             <button type="button" class="nsc-btn ghost icon-only" data-action="refresh-list" title="刷新 (R)">${I.refresh(13)}</button>
           </div>
         </div>
@@ -4184,6 +4451,7 @@
                   <div class="nsc-profile-name-row">
                     <span class="nsc-profile-name">${esc(name)}</span>
                     ${info ? `<span class="${lvBadgeClass(info.rank)}">Lv${info.rank}</span>` : ""}
+                    ${info && ns.extras ? (() => { const tr = ns.extras.calcUserTrustScore(info); return `<span class="nsc-trust-pill ${tr.level}" title="${esc(tr.summary)}">信誉 ${tr.score} · ${tr.tier}</span>`; })() : ""}
                     ${friend ? `<span class="nsc-friend-badge">${I.star(10)}${esc(friend.note)}</span>` : ""}
                     ${isBlocked ? `<span class="nsc-lock-badge" style="color:var(--danger);background:var(--danger-soft)">已拉黑</span>` : ""}
                   </div>
@@ -4196,6 +4464,7 @@
                 ${
                   !isSelf
                     ? `<div class="nsc-profile-actions">
+                        <button type="button" class="nsc-btn sm" data-action="open-tip-transfer" data-uid="${pr.uid}" title="前往原站打赏鸡腿或转账">🍗 打赏</button>
                         <button type="button" class="nsc-btn sm ${friend ? "active" : ""}" data-action="profile-open-note">${I.star(12)}<span>${friend ? "改备注" : "关注"}</span></button>
                         <button type="button" class="nsc-btn sm ${isBlocked ? "danger" : ""}" data-action="profile-toggle-block">${I.ban(12)}<span>${isBlocked ? "取消拉黑" : "拉黑"}</span></button>
                       </div>`
@@ -4249,6 +4518,14 @@
         const linkedUID = Number(dm.linkedUserUID || 0);
         const linkedName = dm.linkedUserName || (linkedUID ? `UID ${linkedUID}` : "");
         const showLinkedUserBtn = linkedUID > 0 && linkedUID !== Number(dm.peerUID || 0);
+        const threadMsgs = (!dm.isSystem && dm.peerUID && ns.api.getDMThread) ? ns.api.getDMThread(dm.peerUID) : [];
+        const bubblesHTML = threadMsgs.length > 0
+          ? `<div class="nsc-dm-thread">${threadMsgs.map((tm) => `<div class="nsc-dm-msg-row ${tm.isFromMe ? "is-me" : ""}">
+              <div class="nsc-dm-msg-bubble nsc-prose">${tm.contentHTML || `<p>${esc(tm.excerpt || "")}</p>`}</div>
+              <div class="nsc-dm-msg-time">${tm.isFromMe ? "我 · " : `${esc(tm.actor || "")} · `}${esc(tm.createdAt || "")}</div>
+            </div>`).join("")}</div>`
+          : `<div class="nsc-dm-bubble nsc-prose">${dm.contentHTML || `<p>${esc(dm.excerpt || "（无消息预览）")}</p>`}</div>`;
+        const canReplyInline = !dm.isSystem && Number(dm.peerUID || 0) > 0;
         el.innerHTML = `
           <div class="nsc-detail-header">
             <div class="nsc-crumb">
@@ -4258,7 +4535,7 @@
             <div class="nsc-detail-toolbar">
               ${showLinkedUserBtn ? `<button type="button" class="nsc-btn sm" data-action="open-user-popover" data-popover-trigger="user" data-uid="${linkedUID}" data-name="${esc(linkedName)}">${I.user(13)}<span>${esc(linkedName)}</span></button>` : ""}
               ${dm.peerUID && !dm.isSystem ? `<button type="button" class="nsc-btn sm" data-action="open-user-popover" data-popover-trigger="user" data-uid="${dm.peerUID}" data-name="${esc(dm.actor || "")}">${I.user(13)}<span>对方资料</span></button>` : ""}
-              ${hasTargetPost ? `<button type="button" class="nsc-btn primary sm" data-action="open-dm-target" data-post-id="${dm.postId}" data-page="${dm.page || 1}" data-floor="${dm.floor || 0}">${I.link(13)}<span>${targetLabel}</span></button>` : `<button type="button" class="nsc-btn primary sm" data-action="open-native-dm" data-peer-uid="${dm.peerUID || 0}">${I.external(13)}<span>打开完整对话并回复</span></button>`}
+              ${hasTargetPost ? `<button type="button" class="nsc-btn primary sm" data-action="open-dm-target" data-post-id="${dm.postId}" data-page="${dm.page || 1}" data-floor="${dm.floor || 0}">${I.link(13)}<span>${targetLabel}</span></button>` : `<button type="button" class="nsc-btn sm" data-action="open-native-dm" data-peer-uid="${dm.peerUID || 0}">${I.external(13)}<span>原站完整对话</span></button>`}
             </div>
           </div>
           <div class="nsc-detail-scroll nsc-scroll">
@@ -4273,17 +4550,26 @@
                     }
                     <div>
                       <div style="font-size:14.5px;font-weight:600">${esc(dm.actor || "私信会话")}</div>
-                      <div class="nsc-floor-badge">${dm.peerUID ? `UID ${dm.peerUID} · ` : ""}${esc(dm.createdAt || "")}</div>
+                      <div class="nsc-floor-badge">${dm.peerUID ? `UID ${dm.peerUID} · ` : ""}${esc(dm.createdAt || "")}${threadMsgs.length > 1 ? ` · 共 ${threadMsgs.length} 条缓存对话` : ""}</div>
                     </div>
                   </div>
                 </div>
-                <div class="nsc-dm-bubble nsc-prose">${dm.contentHTML || `<p>${esc(dm.excerpt || "（无消息预览）")}</p>`}</div>
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;gap:8px;flex-wrap:wrap">
-                  <span style="font-size:12px;color:var(--fg-muted)">${hasTargetPost ? "点击文中链接或右侧按钮可直接在工作台跳转。" : "该私信已同步标记为已读。"}</span>
-                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                    ${hasTargetPost ? `<button type="button" class="nsc-btn ghost sm" data-action="open-native-dm" data-peer-uid="${dm.peerUID || 0}">${I.external(12)}<span>原站私信</span></button><button type="button" class="nsc-btn primary sm" data-action="open-dm-target" data-post-id="${dm.postId}" data-page="${dm.page || 1}" data-floor="${dm.floor || 0}">${I.link(13)}<span>${targetLabel}</span></button>` : `<button type="button" class="nsc-btn primary sm" data-action="open-native-dm" data-peer-uid="${dm.peerUID || 0}">${I.reply(13)}<span>前往原站回复私信</span></button>`}
+                ${bubblesHTML}
+                ${canReplyInline ? `<div class="nsc-dm-composer">
+                  <textarea id="nsc-dm-reply-input" class="nsc-textarea" style="min-height:74px" placeholder="回复 ${esc(dm.actor || "")}...（若站点限制直发，将自动复制草稿并引导前往原站对话）">${esc(this.state.dmReplyDraft || "")}</textarea>
+                  <div class="nsc-dm-composer-foot">
+                    <span style="font-size:11.5px;color:var(--fg-muted)">也可随时点击右侧按钮前往原站查看历史完整对话。</span>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                      <button type="button" class="nsc-btn ghost sm" data-action="open-native-dm" data-peer-uid="${dm.peerUID || 0}">${I.external(12)}<span>原站对话</span></button>
+                      <button type="button" class="nsc-btn primary sm" data-action="dm-send-reply" ${this.state.dmSending ? "disabled" : ""}>${I.reply(13)}<span>${this.state.dmSending ? "发送中..." : "发送私信"}</span></button>
+                    </div>
                   </div>
-                </div>
+                </div>` : `<div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;gap:8px;flex-wrap:wrap">
+                  <span style="font-size:12px;color:var(--fg-muted)">${hasTargetPost ? "点击文中链接或右侧按钮可直接在工作台跳转。" : "系统通知仅作提醒查看。"}</span>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    ${hasTargetPost ? `<button type="button" class="nsc-btn primary sm" data-action="open-dm-target" data-post-id="${dm.postId}" data-page="${dm.page || 1}" data-floor="${dm.floor || 0}">${I.link(13)}<span>${targetLabel}</span></button>` : `<button type="button" class="nsc-btn primary sm" data-action="open-native-dm" data-peer-uid="${dm.peerUID || 0}">${I.external(13)}<span>打开原站消息页</span></button>`}
+                  </div>
+                </div>`}
               </div>
             </div>
           </div>
@@ -4758,6 +5044,7 @@
                 <div class="nsc-pop-name-row">
                   <span class="nsc-pop-name">${esc(name)}</span>
                   ${rank !== null ? `<span class="${lvBadgeClass(rank)}">Lv${rank}</span>` : ""}
+                  ${info && ns.extras ? (() => { const tr = ns.extras.calcUserTrustScore(info); return `<span class="nsc-trust-pill ${tr.level}" title="${esc(tr.summary)}">${tr.score}分</span>`; })() : ""}
                   ${friend ? `<span class="nsc-friend-badge">${I.star(9)}${esc(friend.note)}</span>` : ""}
                 </div>
                 <div class="nsc-pop-uid">${p.uid ? `UID ${p.uid}` : "loading..."}${info && info.regDays ? ` · 已注册 ${info.regDays} 天` : ""}</div>
@@ -4777,6 +5064,7 @@
             <div class="nsc-pop-menu">
               ${p.uid ? `<button type="button" class="nsc-pop-item" data-pop-action="user-profile" data-uid="${p.uid}" data-name="${esc(name)}"><span class="left">${I.user(14)}<span>查看完整主页 & 主题</span></span></button>` : ""}
               ${p.uid ? `<button type="button" class="nsc-pop-item" data-pop-action="user-comments" data-uid="${p.uid}" data-name="${esc(name)}"><span class="left">${I.message(14)}<span>查看 TA 的全部评论</span></span></button>` : ""}
+              ${p.uid ? `<button type="button" class="nsc-pop-item" data-pop-action="open-tip-transfer" data-uid="${p.uid}"><span class="left"><span>🍗</span><span>鸡腿打赏 / 转账入口</span></span></button>` : ""}
               <button type="button" class="nsc-pop-item" data-pop-action="open-note-modal" data-uid="${p.uid}" data-name="${esc(name)}"><span class="left">${I.star(14)}<span>${friend ? "编辑关注备注" : "特别关注 / 备注"}</span></span></button>
               <button type="button" class="nsc-pop-item" data-pop-action="toggle-block-user" data-uid="${p.uid}" data-name="${esc(name)}" style="color:${isBlocked ? "var(--accent)" : "var(--danger)"}"><span class="left">${I.ban(14)}<span>${isBlocked ? "取消拉黑该用户" : "拉黑此用户"}</span></span></button>
               ${p.uid ? `<div class="nsc-pop-sep"></div><button type="button" class="nsc-pop-item" data-pop-action="open-native-space" data-uid="${p.uid}"><span class="left">${I.external(14)}<span>在原站打开主页</span></span></button>` : ""}
@@ -4919,10 +5207,90 @@
       }
 
       if (m.type === "lightbox") {
-        const refPol = ns.resolveImageReferrerPolicy ? ns.resolveImageReferrerPolicy(m.src) : "origin";
+        const imgs = Array.isArray(m.images) && m.images.length
+          ? m.images
+          : [{ src: m.src, alt: "", refPol: ns.resolveImageReferrerPolicy ? ns.resolveImageReferrerPolicy(m.src) : "origin" }];
+        const idx = Math.max(0, Math.min(imgs.length - 1, Number(m.index || 0)));
+        const cur = imgs[idx];
+        const zoom = Number(m.zoom || 1);
+        const tx = Number(m.tx || 0);
+        const ty = Number(m.ty || 0);
+        const refPol = cur.refPol || (ns.resolveImageReferrerPolicy ? ns.resolveImageReferrerPolicy(cur.src) : "origin");
         this.modalHost.innerHTML = `
-          <div class="nsc-backdrop nsc-lightbox" data-modal-action="close">
-            <img src="${esc(m.src)}" alt="" referrerpolicy="${esc(refPol)}">
+          <div class="nsc-backdrop nsc-lightbox">
+            ${imgs.length > 1 ? `<button type="button" class="nsc-lightbox-nav prev" data-modal-action="lb-prev" title="上一张 (←)">‹</button>` : ""}
+            <div class="nsc-lightbox-stage ${zoom > 1.01 ? "is-zoomed" : ""}" data-modal-action="close">
+              <img id="nsc-lb-img" src="${esc(cur.src)}" alt="${esc(cur.alt || "")}" referrerpolicy="${esc(refPol)}" style="transform:translate(${tx}px, ${ty}px) scale(${zoom})">
+            </div>
+            ${imgs.length > 1 ? `<button type="button" class="nsc-lightbox-nav next" data-modal-action="lb-next" title="下一张 (→)">›</button>` : ""}
+            <div class="nsc-lightbox-bar">
+              ${imgs.length > 1 ? `<span class="nsc-mono">${idx + 1} / ${imgs.length}</span><span class="nsc-lb-sep"></span>` : ""}
+              <button type="button" class="nsc-lb-btn" data-modal-action="lb-zoom-out" title="缩小 (-)">−</button>
+              <button type="button" class="nsc-lb-btn nsc-mono" id="nsc-lb-zoom-val" data-modal-action="lb-zoom-reset" title="重置缩放 (0)">${Math.round(zoom * 100)}%</button>
+              <button type="button" class="nsc-lb-btn" data-modal-action="lb-zoom-in" title="放大 (+)">+</button>
+              <span class="nsc-lb-sep"></span>
+              <a class="nsc-lb-btn" href="${esc(cur.src)}" target="_blank" rel="noopener noreferrer" referrerpolicy="${esc(refPol)}">原图</a>
+              <button type="button" class="nsc-lb-btn" data-modal-action="lb-download">下载</button>
+              <button type="button" class="nsc-lb-btn" data-modal-action="close">关闭</button>
+            </div>
+          </div>`;
+        return;
+      }
+
+      if (m.type === "discover-hub") {
+        const tab = m.tab || "hot";
+        const data = m.data || null;
+        let listHTML = "";
+        if (m.loading) {
+          listHTML = `<div class="nsc-skeleton" style="height:56px;margin-bottom:6px"></div>`.repeat(6);
+        } else if (m.error) {
+          listHTML = `<div class="nsc-notice-bar" style="border-radius:9px;border:1px solid var(--border)">${esc(m.error)}</div>`;
+        } else if (!data) {
+          listHTML = `<div class="nsc-empty" style="height:180px"><p style="margin:0">暂无数据</p></div>`;
+        } else {
+          const rows = tab === "trade" ? data.trade || [] : tab === "lucky" ? data.lucky || [] : data.hot || [];
+          if (!rows.length) {
+            listHTML = `<div class="nsc-empty" style="height:180px"><p style="margin:0">${tab === "lucky" ? "近期前 2 页暂未识别到抽奖帖" : "暂无记录"}</p></div>`;
+          } else {
+            listHTML = rows.map((it, i) => {
+              const badge = tab === "trade" && ns.extras ? ns.extras.classifyTradeBadge(it.title) : null;
+              return `<button type="button" class="nsc-hub-item" data-modal-action="hub-open-post" data-id="${it.id}">
+                <span class="nsc-hub-rank ${i < 3 ? "top" : ""}">${i + 1}</span>
+                <div class="nsc-hub-body">
+                  <div class="nsc-hub-title">${badge ? `<span class="nsc-trade-pill ${badge.cls}">${badge.label}</span>` : ""}${esc(it.title)}</div>
+                  <div class="nsc-hub-meta">
+                    <span class="nsc-cat-tag">${esc(it.categoryName || "")}</span>
+                    <span>${esc(it.author || "")}</span>
+                    ${it.views ? `<span class="nsc-mono">${fmtCount(it.views)} 浏览</span>` : ""}
+                    ${it.replies ? `<span class="nsc-mono">${fmtCount(it.replies)} 评论</span>` : ""}
+                    ${it.timeText ? `<span>${esc(it.timeText)}</span>` : ""}
+                  </div>
+                </div>
+              </button>`;
+            }).join("");
+          }
+        }
+        const updText = data && data.updatedAt ? `缓存于 ${new Date(data.updatedAt).toTimeString().slice(0, 8)} · ${String(data.source || "web").toUpperCase()}` : "按需拉取，不占用后台资源";
+        this.modalHost.innerHTML = `
+          <div class="nsc-backdrop">
+            <div class="nsc-modal" style="max-width:640px">
+              <div class="nsc-modal-head">
+                <span>🔥 热榜与速览</span>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <button type="button" class="nsc-btn sm" data-modal-action="hub-refresh" ${m.loading ? "disabled" : ""}>${I.refresh(12)}<span>${m.loading ? "刷新中..." : "刷新"}</span></button>
+                  <button type="button" class="nsc-btn ghost icon-only" data-modal-action="close">${I.close(15)}</button>
+                </div>
+              </div>
+              <div class="nsc-modal-body" style="padding-top:10px">
+                <div class="nsc-tpl-tabs">
+                  <button type="button" class="nsc-tpl-tab ${tab === "hot" ? "active" : ""}" data-modal-action="hub-tab" data-tab="hot">🔥 NS 热榜</button>
+                  <button type="button" class="nsc-tpl-tab ${tab === "trade" ? "active" : ""}" data-modal-action="hub-tab" data-tab="trade">💰 最新交易</button>
+                  <button type="button" class="nsc-tpl-tab ${tab === "lucky" ? "active" : ""}" data-modal-action="hub-tab" data-tab="lucky">🎁 最新抽奖</button>
+                  <span class="nsc-mono" style="margin-left:auto;font-size:10.5px;color:var(--fg-muted)">${esc(updText)}</span>
+                </div>
+                <div style="max-height:58vh;overflow-y:auto;padding-right:2px">${listHTML}</div>
+              </div>
+            </div>
           </div>`;
         return;
       }
@@ -5373,11 +5741,30 @@
                   <div class="nsc-switch-row"><div><div style="font-size:12.5px;font-weight:500">呼叫管理（@admin 快捷菜单）</div></div><input id="nsc-set-admincall" type="checkbox" ${this.prefs.enableAdminCall !== false ? "checked" : ""}></div>
                   <div class="nsc-switch-row"><div><div style="font-size:12.5px;font-weight:500">交易状态一键切换（已出 / 已收）</div></div><input id="nsc-set-tradestatus" type="checkbox" ${this.prefs.enableTradeStatus !== false ? "checked" : ""}></div>
                   <div class="nsc-switch-row"><div><div style="font-size:12.5px;font-weight:500">我的回复标记 & 楼层直达</div></div><input id="nsc-set-replied" type="checkbox" ${this.prefs.enableRepliedBadge !== false ? "checked" : ""}></div>
+                  <div class="nsc-switch-row"><div><div style="font-size:12.5px;font-weight:500">隐藏用户签名档</div><div class="nsc-field-hint" style="margin:2px 0 0">纯 CSS 即时切换，阅读更清爽</div></div><input id="nsc-set-hidesig" type="checkbox" ${this.prefs.hideSignatures ? "checked" : ""}></div>
+                </div>
+                <div style="border-top:1px solid var(--border);padding-top:10px;margin-top:4px">
+                  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
+                    <span style="font-size:12.5px;font-weight:600">左侧板块显隐与排序</span>
+                    <button type="button" class="nsc-btn ghost sm" data-modal-action="cat-reset-order">恢复默认</button>
+                  </div>
+                  <div class="nsc-cat-mgr-list">
+                    ${(ns.extras ? ns.extras.getOrderedCategories(m._catDraft || this.prefs, true) : ns.CATEGORIES.map((c) => Object.assign({}, c, { hidden: false }))).map((c, idx, arr) => `<div class="nsc-cat-mgr-row">
+                      <span class="nsc-cat-mgr-left">
+                        <input type="checkbox" data-modal-action="cat-toggle-hide" data-slug="${c.slug}" ${c.hidden ? "" : "checked"} ${c.slug === "all" ? "disabled" : ""} title="${c.slug === "all" ? "广场不可隐藏" : "显示/隐藏此板块"}">
+                        <span style="color:${c.hidden ? "var(--fg-muted)" : "var(--fg)"}">${esc(c.name)}</span>
+                      </span>
+                      <span class="nsc-cat-mgr-btns">
+                        <button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px" data-modal-action="cat-move-up" data-slug="${c.slug}" ${idx === 0 ? "disabled" : ""}>↑</button>
+                        <button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px" data-modal-action="cat-move-down" data-slug="${c.slug}" ${idx === arr.length - 1 ? "disabled" : ""}>↓</button>
+                      </span>
+                    </div>`).join("")}
+                  </div>
                 </div>
                 <div class="nsc-credit-box">
                   <div><strong>致谢与参考来源</strong></div>
                   <div>交易模板、价值计算器、交易状态切换、抽奖配置与跟踪、我的回复标记及呼叫管理功能参考并适配自开源项目 <a href="https://github.com/ruoqianfengshao/nodeseek-issue-template" target="_blank" rel="noopener noreferrer">ruoqianfengshao/nodeseek-issue-template</a>（作者 vico）。</div>
-                  <div>部分交互增强思路参考 <a href="https://greasyfork.org/zh-CN/scripts/567109-nodeseek-pro" target="_blank" rel="noopener noreferrer">Nodeseek Pro</a>；图床粘贴上传接入 <a href="https://www.nodeimage.com" target="_blank" rel="noopener noreferrer">NodeImage</a>。</div>
+                  <div>部分交互与效率思路参考 <a href="https://greasyfork.org/zh-CN/scripts/567109-nodeseek-pro" target="_blank" rel="noopener noreferrer">Nodeseek Pro</a>、NodeSeek++、nodeseek-sou、NS Connect、Nodeseek Pro Max、NodeSeek 增强助手；图床粘贴上传接入 <a href="https://www.nodeimage.com" target="_blank" rel="noopener noreferrer">NodeImage</a>。</div>
                 </div>
               </div>
               <div class="nsc-modal-foot">
@@ -5410,10 +5797,245 @@
       return btns.length ? `<div class="nsc-tpl-bar">${btns.join("")}</div>` : "";
     }
 
+    async handleMultiFetchFeed(count = 3) {
+      if (this.state.feedMultiLoading || this.state.view !== "feed") return;
+      this.state.feedMultiLoading = true;
+      this.renderList(true);
+      try {
+        const res = await ns.api.fetchMultipleFeedPages(this.state.category, this.state.page + 1, count, this.prefs.sourceMode);
+        const exist = new Set(this.state.items.map((i) => i.id));
+        const added = (res.items || []).filter((i) => !exist.has(i.id));
+        this.state.items = this.state.items.concat(added);
+        this.state.page = Math.max(this.state.page, res.lastPage || this.state.page);
+        this.state.hasMore = Boolean(res.hasMore);
+        this.toast(`已追加 ${res.fetchedPages || count} 页，新增 ${added.length} 条`, "success");
+      } catch (err) {
+        this.toast(err.message || "多页拉取失败", "error");
+      } finally {
+        this.state.feedMultiLoading = false;
+        this.renderList(false);
+      }
+    }
+
+    buildInlinePreviewHTML(postId, prev) {
+      if (!prev || prev.loading) {
+        return `<div class="nsc-inline-preview-box">正在读取预览...</div>`;
+      }
+      if (prev.error) {
+        return `<div class="nsc-inline-preview-box" style="color:var(--danger)">${esc(prev.error)}</div>`;
+      }
+      const repliesHTML = Array.isArray(prev.replies) && prev.replies.length
+        ? `<div class="nsc-inline-preview-replies">${prev.replies.map((r) => `<div class="nsc-inline-preview-reply"><strong>#${r.floor} ${esc(r.author)}:</strong>${esc(r.text)}</div>`).join("")}</div>`
+        : "";
+      return `<div class="nsc-inline-preview-box" data-preview-stop="1">
+        <div class="nsc-inline-preview-op">${esc(prev.opText || "（暂无正文摘要）")}</div>
+        ${repliesHTML}
+        <div class="nsc-inline-preview-foot">
+          <button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 8px;font-size:11px" data-action="toggle-inline-preview" data-id="${postId}">收起</button>
+          <button type="button" class="nsc-btn primary sm" style="height:22px;padding:0 8px;font-size:11px" data-action="open-post" data-id="${postId}" data-page="1">打开全文</button>
+        </div>
+      </div>`;
+    }
+
+    async toggleInlinePreview(postId) {
+      const pid = Number(postId || 0);
+      if (!pid) return;
+      this.state.inlinePreviews = this.state.inlinePreviews || {};
+      const cur = this.state.inlinePreviews[pid];
+      if (cur && cur.open) {
+        cur.open = false;
+        this.renderList(true);
+        return;
+      }
+      if (cur && cur.loaded) {
+        cur.open = true;
+        this.renderList(true);
+        return;
+      }
+      this.state.inlinePreviews[pid] = { open: true, loading: true, loaded: false, opText: "", replies: [], error: "" };
+      this.renderList(true);
+      try {
+        const post = await ns.api.fetchPost(pid, 1, false);
+        const toText = ns.extras ? ns.extras.htmlToPlainText : (h) => String(h || "").replace(/<[^>]+>/g, " ").trim().slice(0, 200);
+        const opText = toText(post.contentHTML || "", 240);
+        const replies = (post.comments || []).slice(0, 2).map((c) => ({
+          floor: c.floor,
+          author: c.author || "坛友",
+          text: toText(c.contentHTML || "", 90)
+        }));
+        this.state.inlinePreviews[pid] = { open: true, loading: false, loaded: true, opText, replies, error: "" };
+      } catch (err) {
+        this.state.inlinePreviews[pid] = { open: true, loading: false, loaded: false, opText: "", replies: [], error: err.message || "预览失败" };
+      }
+      this.renderList(true);
+    }
+
+    openDiscoverHub(tab = "hot") {
+      this.closePopover();
+      this.state.modal = { type: "discover-hub", tab, loading: true, data: null, error: "" };
+      this.renderModal();
+      this.loadDiscoverHubData(false);
+    }
+
+    async loadDiscoverHubData(force = false) {
+      const m = this.state.modal;
+      if (!m || m.type !== "discover-hub") return;
+      m.loading = true;
+      m.error = "";
+      this.renderModal();
+      try {
+        const data = await ns.api.fetchDiscoverHub(force);
+        if (this.state.modal && this.state.modal.type === "discover-hub") {
+          this.state.modal.data = data;
+        }
+      } catch (err) {
+        if (this.state.modal && this.state.modal.type === "discover-hub") {
+          this.state.modal.error = err.message || "拉取热榜与速览失败";
+        }
+      } finally {
+        if (this.state.modal && this.state.modal.type === "discover-hub") {
+          this.state.modal.loading = false;
+          this.renderModal();
+        }
+      }
+    }
+
+    async handleSendDMReply() {
+      const dm = this.state.activeDM;
+      if (!dm || !dm.peerUID || this.state.dmSending) return;
+      const text = String(this.state.dmReplyDraft || "").trim();
+      if (!text) {
+        this.toast("请输入私信内容", "info");
+        return;
+      }
+      this.state.dmSending = true;
+      this.renderDetail(true);
+      try {
+        const res = await ns.api.sendDMMessage(dm.peerUID, text);
+        if (res && res.ok) {
+          this.state.dmReplyDraft = "";
+          this.toast("私信已发送", "success");
+          if (this.state.view === "notifications" && this.state.notifTab === "message") {
+            this.loadList(false);
+          }
+        } else {
+          if (navigator.clipboard) {
+            try { await navigator.clipboard.writeText(text); } catch (_) {}
+          }
+          this.toast(`站点未开放直发接口（${(res && res.error) || "需在原站发送"}），草稿已复制，正在打开原站对话页`, "info");
+          this.onSwitchOriginal((res && res.fallbackURL) || `/notification#/message?mode=talk&to=${dm.peerUID}`);
+        }
+      } catch (err) {
+        this.toast(err.message || "发送私信失败", "error");
+      } finally {
+        this.state.dmSending = false;
+        this.renderDetail(true);
+      }
+    }
+
+    stepLightbox(delta) {
+      const m = this.state.modal;
+      if (!m || m.type !== "lightbox" || !Array.isArray(m.images) || m.images.length < 2) return;
+      m.index = (Number(m.index || 0) + delta + m.images.length) % m.images.length;
+      m.src = m.images[m.index].src;
+      m.zoom = 1;
+      m.tx = 0;
+      m.ty = 0;
+      this.renderModal();
+    }
+
+    zoomLightbox(delta) {
+      const m = this.state.modal;
+      if (!m || m.type !== "lightbox") return;
+      const next = Math.max(0.5, Math.min(4, Number((Number(m.zoom || 1) + delta).toFixed(2))));
+      m.zoom = next;
+      if (next <= 1) { m.tx = 0; m.ty = 0; }
+      this.updateLightboxTransform();
+    }
+
+    resetLightboxZoom() {
+      const m = this.state.modal;
+      if (!m || m.type !== "lightbox") return;
+      m.zoom = 1;
+      m.tx = 0;
+      m.ty = 0;
+      this.updateLightboxTransform();
+    }
+
+    updateLightboxTransform() {
+      const m = this.state.modal;
+      if (!m || m.type !== "lightbox") return;
+      const img = this.modalHost.querySelector("#nsc-lb-img");
+      const stage = this.modalHost.querySelector(".nsc-lightbox-stage");
+      const label = this.modalHost.querySelector("#nsc-lb-zoom-val");
+      const z = Number(m.zoom || 1);
+      if (img) img.style.transform = `translate(${Number(m.tx || 0)}px, ${Number(m.ty || 0)}px) scale(${z})`;
+      if (stage) stage.classList.toggle("is-zoomed", z > 1.01);
+      if (label) label.textContent = `${Math.round(z * 100)}%`;
+    }
+
+    handleLightboxWheel(e) {
+      const m = this.state.modal;
+      if (!m || m.type !== "lightbox") return;
+      e.preventDefault();
+      this.zoomLightbox(e.deltaY < 0 ? 0.2 : -0.2);
+    }
+
+    handleLightboxPointerDown(e) {
+      const m = this.state.modal;
+      if (!m || m.type !== "lightbox") return;
+      if (e.target.id !== "nsc-lb-img" || Number(m.zoom || 1) <= 1.01) return;
+      e.preventDefault();
+      const stage = this.modalHost.querySelector(".nsc-lightbox-stage");
+      if (stage) stage.classList.add("is-dragging");
+      const sx = e.clientX, sy = e.clientY;
+      const bx = Number(m.tx || 0), by = Number(m.ty || 0);
+      const onMove = (ev) => {
+        m.tx = bx + (ev.clientX - sx);
+        m.ty = by + (ev.clientY - sy);
+        this.updateLightboxTransform();
+      };
+      const onUp = () => {
+        if (stage) stage.classList.remove("is-dragging");
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    }
+
+    handleLightboxDblClick(e) {
+      const m = this.state.modal;
+      if (!m || m.type !== "lightbox" || e.target.id !== "nsc-lb-img") return;
+      if (Number(m.zoom || 1) > 1.05) this.resetLightboxZoom();
+      else { m.zoom = 2; this.updateLightboxTransform(); }
+    }
+
+    downloadLightboxImage() {
+      const m = this.state.modal;
+      if (!m || m.type !== "lightbox") return;
+      const imgs = Array.isArray(m.images) && m.images.length ? m.images : [{ src: m.src }];
+      const cur = imgs[Math.max(0, Math.min(imgs.length - 1, Number(m.index || 0)))];
+      if (!cur || !cur.src) return;
+      const a = document.createElement("a");
+      a.href = cur.src;
+      const name = (cur.src.split("/").pop() || "image.png").split("?")[0] || "image.png";
+      a.download = name;
+      a.target = "_blank";
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+
     async handleSetTradeStatus(status, btn) {
       const p = this.state.post;
       const tt = ns.tradeTools;
       if (!p || !tt || !status) return;
+      if (!String(p.opMarkdown || "").trim()) {
+        this.toast("未能读取原帖 Markdown 正文，为避免清空内容已取消修改，请刷新帖子或去原站改标题", "error");
+        return;
+      }
       const nextTitle = tt.applyTradeStatusTitle(p.title, status);
       if (btn) btn.disabled = true;
       try {
@@ -6103,7 +6725,11 @@
             const nm = line.replace(/^@/, "").replace(/\s*#?\d+.*$/, "").trim();
             return { name: nm || line.replace(/^@/, ""), floor: fm ? Number(fm[1]) : 0 };
           });
-          const ann = tt.buildLuckyAnnounce(m.post.title, m.post.opMarkdown || "", winners, m.post.id);
+          if (!String(m.post.opMarkdown || "").trim()) {
+            this.toast("未能读取原帖 Markdown 正文，为避免清空内容已取消修改，请刷新帖子或去原站公布", "error");
+            return true;
+          }
+          const ann = tt.buildLuckyAnnounce(m.post.title, m.post.opMarkdown, winners, m.post.id);
           btn.disabled = true;
           ns.api.editDiscussion({ postId: m.post.id, title: ann.title, content: ann.content, rank: Number(m.post.rank || 0) })
             .then(() => {

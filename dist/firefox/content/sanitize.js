@@ -160,6 +160,11 @@
       const rowspan = node.getAttribute("rowspan");
       if (colspan && /^\d+$/.test(colspan)) el.setAttribute("colspan", colspan);
       if (rowspan && /^\d+$/.test(rowspan)) el.setAttribute("rowspan", rowspan);
+    } else if (tag === "DIV" || tag === "P" || tag === "SPAN") {
+      const rawCls = (node.getAttribute("class") || "").toLowerCase();
+      if (/\b(signature|post-signature|member-signature|nsc-signature)\b/.test(rawCls)) {
+        el.setAttribute("class", "nsc-signature");
+      }
     }
 
     for (const child of node.childNodes) {
