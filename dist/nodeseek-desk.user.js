@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NodeSeek Desk
 // @namespace    https://github.com/fengbule/nodeseek-desk
-// @version      2.4.6
+// @version      2.4.7
 // @description  NodeSeek Desk — 极简三栏工作台：全板块（含内版/推广/生活）、无缝加载、发帖编辑预览与 Markdown 工具栏、NodeImage 自动粘贴传图、原生表情短代码、主楼/楼层加鸡腿、自动签到、过滤拉黑、个人主页与收藏正文搜索，支持一键切回原站。
 // @author       fengbule
 // @license      MIT
@@ -336,7 +336,7 @@
       clearInterval(watchTimer);
       watchTimer = null;
     }
-    if (/^\/(signin|register|forgot|verify|2fa|captcha)/i.test(location.pathname)) return;
+    if (/^\/(signin|register|forgot|verify|2fa|captcha|jump)/i.test(location.pathname)) return;
     if (!ns.getPrefs) return;
     const prefs = await ns.getPrefs();
     if (prefs.watchEnabled && String(prefs.watchKeywords || "").trim()) {
@@ -459,7 +459,7 @@
   const ns = (__nsc_scope = __nsc_scope || {});
 
   ns.BASE_URL = "https://www.nodeseek.com";
-  ns.APP_VERSION = "2.4.6";
+  ns.APP_VERSION = "2.4.7";
   ns.RSS_URL = "https://rss.nodeseek.com/";
   ns.NODEIMAGE_UPLOAD_URL = "https://api.nodeimage.com/api/upload";
   ns.NODEIMAGE_APIKEY_URL = "https://api.nodeimage.com/api/user/api-key";
@@ -869,19 +869,23 @@
   function safeURL(raw, allowRelative = true) {
     const val = String(raw || "").trim();
     if (!val) return "";
-    if (val.startsWith("//")) return "https:" + val;
-    if (allowRelative && (val.startsWith("/") || val.startsWith("#"))) {
-      return val.startsWith("/") ? ns.BASE_URL + val : val;
-    }
+    if (allowRelative && val.startsWith("#")) return val;
+    if (!allowRelative && val.startsWith("/") && !val.startsWith("//")) return "";
+    const candidate = val.startsWith("//") ? "https:" + val : val;
     try {
-      const parsed = new URL(val, ns.BASE_URL);
+      const parsed = new URL(candidate, ns.BASE_URL);
       if (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:") {
-        // Unwrap NodeSeek external jump links when possible
+        // Unwrap NodeSeek external jump links (both full URLs and relative /jump?to=...)
         if (parsed.hostname.endsWith("nodeseek.com") && parsed.pathname === "/jump") {
           const to = parsed.searchParams.get("to");
           if (to) {
-            const inner = new URL(to);
-            if (inner.protocol === "http:" || inner.protocol === "https:") return inner.href;
+            try {
+              const inner = new URL(to);
+              if (inner.protocol === "http:" || inner.protocol === "https:") return inner.href;
+              return "";
+            } catch (_) {
+              return "";
+            }
           }
         }
         return parsed.href;
@@ -6417,6 +6421,21 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       const link = e.target.closest(".nsc-prose a");
       if (link) {
         const href = link.getAttribute("href") || "";
+        // Fallback unwrap for any /jump?to=... external redirect link
+        if (/^(?:https?:\/\/www\.nodeseek\.com)?\/jump\?/i.test(href)) {
+          try {
+            const parsed = new URL(href, ns.BASE_URL);
+            const to = parsed.searchParams.get("to");
+            if (to) {
+              const inner = new URL(to);
+              if (inner.protocol === "http:" || inner.protocol === "https:") {
+                e.preventDefault();
+                window.open(inner.href, "_blank", "noopener,noreferrer");
+                return;
+              }
+            }
+          } catch (_) {}
+        }
         const pm = href.match(/^(?:https?:\/\/www\.nodeseek\.com)?\/post-(\d+)(?:-(\d+))?(?:#(\d+))?/i);
         if (pm) {
           e.preventDefault();
@@ -9423,7 +9442,8 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       path.startsWith("/forgot") ||
       path.startsWith("/verify") ||
       path.startsWith("/2fa") ||
-      path.startsWith("/captcha")
+      path.startsWith("/captcha") ||
+      path.startsWith("/jump")
     ) {
       return true;
     }

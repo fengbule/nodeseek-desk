@@ -309,7 +309,7 @@
       clearInterval(watchTimer);
       watchTimer = null;
     }
-    if (/^\/(signin|register|forgot|verify|2fa|captcha)/i.test(location.pathname)) return;
+    if (/^\/(signin|register|forgot|verify|2fa|captcha|jump)/i.test(location.pathname)) return;
     if (!ns.getPrefs) return;
     const prefs = await ns.getPrefs();
     if (prefs.watchEnabled && String(prefs.watchKeywords || "").trim()) {

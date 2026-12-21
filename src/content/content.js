@@ -12,7 +12,8 @@
       path.startsWith("/forgot") ||
       path.startsWith("/verify") ||
       path.startsWith("/2fa") ||
-      path.startsWith("/captcha")
+      path.startsWith("/captcha") ||
+      path.startsWith("/jump")
     ) {
       return true;
     }

@@ -2023,6 +2023,21 @@
       const link = e.target.closest(".nsc-prose a");
       if (link) {
         const href = link.getAttribute("href") || "";
+        // Fallback unwrap for any /jump?to=... external redirect link
+        if (/^(?:https?:\/\/www\.nodeseek\.com)?\/jump\?/i.test(href)) {
+          try {
+            const parsed = new URL(href, ns.BASE_URL);
+            const to = parsed.searchParams.get("to");
+            if (to) {
+              const inner = new URL(to);
+              if (inner.protocol === "http:" || inner.protocol === "https:") {
+                e.preventDefault();
+                window.open(inner.href, "_blank", "noopener,noreferrer");
+                return;
+              }
+            }
+          } catch (_) {}
+        }
         const pm = href.match(/^(?:https?:\/\/www\.nodeseek\.com)?\/post-(\d+)(?:-(\d+))?(?:#(\d+))?/i);
         if (pm) {
           e.preventDefault();

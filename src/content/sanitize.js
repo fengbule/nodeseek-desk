@@ -26,19 +26,23 @@
   function safeURL(raw, allowRelative = true) {
     const val = String(raw || "").trim();
     if (!val) return "";
-    if (val.startsWith("//")) return "https:" + val;
-    if (allowRelative && (val.startsWith("/") || val.startsWith("#"))) {
-      return val.startsWith("/") ? ns.BASE_URL + val : val;
-    }
+    if (allowRelative && val.startsWith("#")) return val;
+    if (!allowRelative && val.startsWith("/") && !val.startsWith("//")) return "";
+    const candidate = val.startsWith("//") ? "https:" + val : val;
     try {
-      const parsed = new URL(val, ns.BASE_URL);
+      const parsed = new URL(candidate, ns.BASE_URL);
       if (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:") {
-        // Unwrap NodeSeek external jump links when possible
+        // Unwrap NodeSeek external jump links (both full URLs and relative /jump?to=...)
         if (parsed.hostname.endsWith("nodeseek.com") && parsed.pathname === "/jump") {
           const to = parsed.searchParams.get("to");
           if (to) {
-            const inner = new URL(to);
-            if (inner.protocol === "http:" || inner.protocol === "https:") return inner.href;
+            try {
+              const inner = new URL(to);
+              if (inner.protocol === "http:" || inner.protocol === "https:") return inner.href;
+              return "";
+            } catch (_) {
+              return "";
+            }
           }
         }
         return parsed.href;
