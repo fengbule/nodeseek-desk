@@ -1620,5 +1620,19 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
   font-size: 12px;
   color: var(--fg-secondary);
 }
+.nsc-poll-inline-err {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(248, 113, 113, 0.32);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 11.5px;
+}
 `;
 })();

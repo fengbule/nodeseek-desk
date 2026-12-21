@@ -574,6 +574,7 @@
   const voteCache = new Map();
   const voteInflight = new Map();
   const optimisticVotes = new Map();
+  let preferredVoteMode = "";
 
   async function computeDynamicSign(method, urlStr, bodyStr = "") {
     try {
@@ -664,7 +665,10 @@
     const votedIdSet = extractVotedIdSet(src, top);
     const countsMap = extractCountsMap(src, top);
     const items = rawItems.map((it, idx) => {
-      const id = Number(it.id ?? it.item_id ?? it.itemId ?? it.option_id ?? it.optionId ?? idx + 1);
+      const id = Number(
+        it.id ?? it.item_id ?? it.itemId ?? it.vote_item_id ?? it.voteItemId ??
+        it.option_id ?? it.optionId ?? it.value ?? it.index ?? idx + 1
+      );
       const rawCount =
         it.count ?? it.votes ?? it.vote_count ?? it.voteCount ?? it.num ?? it.vote_num ?? it.voteNum ?? it.total ?? it.c;
       const mapCount = countsMap.has(id) ? countsMap.get(id) : undefined;
@@ -674,7 +678,7 @@
         it.voted || it.isVoted || it.is_voted || it.selected || it.my_vote || it.myVote || votedIdSet.has(id)
       );
       return {
-        id,
+        id: Number.isFinite(id) ? id : idx + 1,
         text: String(it.text ?? it.title ?? it.content ?? it.label ?? it.name ?? `选项 ${idx + 1}`).trim(),
         count,
         voted: itemVoted
@@ -737,20 +741,22 @@
       totalVotes,
       voterCount,
       deadline: String(src.expired_at || src.expiredAt || src.end_time || src.endTime || src.deadline || "").trim(),
-      _rawKeys: Object.keys(src).slice(0, 14).join(",")
+      _rawKeys: Object.keys(src).slice(0, 14).join(","),
+      _itemKeys: rawItems[0] && typeof rawItems[0] === "object" ? Object.keys(rawItems[0]).slice(0, 10).join(",") : ""
     };
   }
 
-  async function signedVoteFetch(method, path, bodyObj = null, bustCache = false) {
+  async function signedVoteFetch(method, path, bodyObj = null, bustCache = false, opts = {}) {
     const reqPath = bustCache ? `${path}${path.includes("?") ? "&" : "?"}_=${Date.now()}` : path;
     const bodyStr = bodyObj !== null ? JSON.stringify(bodyObj) : "";
-    const runOnce = async (targetPath, signWithFullUrl) => {
+    const runOnce = async (targetPath, signWithFullUrl, withCSRF) => {
       const fullUrl = `${ns.BASE_URL}${targetPath}`;
       const headers = {
         Accept: "application/json, text/plain, */*",
         "X-Requested-With": "XMLHttpRequest"
       };
       if (bodyObj !== null) headers["Content-Type"] = "application/json";
+      if (withCSRF) headers["csrf-token"] = generateCSRFToken(16);
       const sign = await computeDynamicSign(method, signWithFullUrl ? fullUrl : targetPath, bodyStr);
       if (sign) headers["x-dynamic-sign"] = sign;
       const resp = await fetch(fullUrl, {
@@ -767,18 +773,21 @@
       } catch (_) {
         const err = new Error(isChallengeHTML(resp.status, text) ? "触发 Cloudflare 验证，请在原站完成投票" : `投票接口返回非 JSON (HTTP ${resp.status})`);
         err.status = resp.status;
+        err.isChallenge = isChallengeHTML(resp.status, text);
         throw err;
       }
       return { resp, json };
     };
 
-    let { resp, json } = await runOnce(reqPath, true);
+    const signFull = opts.signRelative ? false : true;
+    const withCSRF = Boolean(opts.withCSRF);
+    let { resp, json } = await runOnce(reqPath, signFull, withCSRF);
     if (!resp.ok && bustCache && (resp.status === 400 || resp.status === 404)) {
-      ({ resp, json } = await runOnce(path, true));
+      ({ resp, json } = await runOnce(path, signFull, withCSRF));
     }
     const errMsg = String((json && (json.message || json.msg || json.error)) || "");
     if (!resp.ok && (resp.status === 400 || resp.status === 403) && /sign/i.test(errMsg)) {
-      ({ resp, json } = await runOnce(reqPath, false));
+      ({ resp, json } = await runOnce(reqPath, !signFull, withCSRF));
     }
     if (!resp.ok) {
       const err = new Error(errMsg || `投票请求失败 (HTTP ${resp.status})`);
@@ -786,7 +795,10 @@
       throw err;
     }
     if (json && (json.success === false || json.ok === false)) {
-      throw new Error(errMsg || "投票操作失败");
+      const err = new Error(errMsg || "投票操作失败");
+      err.status = resp.status;
+      err.isAppFail = true;
+      throw err;
     }
     return json;
   }
@@ -859,9 +871,51 @@
 
     async submitVote(voteId, itemIds) {
       const id = Number(voteId || 0);
-      const ids = (Array.isArray(itemIds) ? itemIds : [itemIds]).map(Number).filter((n) => n > 0);
+      const ids = (Array.isArray(itemIds) ? itemIds : [itemIds])
+        .map(Number)
+        .filter((n) => Number.isFinite(n) && n >= 0);
       if (!id || !ids.length) throw new Error("请先选择投票选项");
-      const raw = await signedVoteFetch("POST", "/api/vote/voteforitem", { ids }, false);
+
+      const candidates = [
+        { key: "voteId+ids", body: { voteId: id, ids }, withCSRF: true },
+        ...(ids.length === 1 ? [{ key: "voteId+itemId", body: { voteId: id, itemId: ids[0] }, withCSRF: true }] : []),
+        { key: "vote_id+item_ids", body: { vote_id: id, item_ids: ids }, withCSRF: true }
+      ];
+      if (preferredVoteMode) {
+        candidates.sort((a, b) => (a.key === preferredVoteMode ? -1 : b.key === preferredVoteMode ? 1 : 0));
+      }
+
+      const isTerminalVoteErr = (err) => {
+        if (!err) return false;
+        if (err.isChallenge || err.status === 401 || err.status === 429) return true;
+        const m = String(err.message || "");
+        return /已经?投|投过|重复|登录|未登|锁定|结束|过期|截止|频繁|稍后|权限|等级|最多|超出|上限|不存在|禁止|forbidden|unauthorized|too many/i.test(m);
+      };
+
+      let raw = null;
+      let lastErr = null;
+      for (const c of candidates) {
+        try {
+          raw = await signedVoteFetch("POST", "/api/vote/voteforitem", c.body, false, {
+            withCSRF: c.withCSRF,
+            signRelative: false
+          });
+          preferredVoteMode = c.key;
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (isTerminalVoteErr(err)) break;
+        }
+      }
+      if (lastErr) {
+        const msg = lastErr.message || "投票失败";
+        const suffix = lastErr.status && lastErr.status !== 200 ? ` (HTTP ${lastErr.status})` : "";
+        const err = new Error(`${msg}${suffix}`);
+        err.status = lastErr.status;
+        throw err;
+      }
+
       optimisticVotes.set(id, { ids, at: Date.now() });
       voteCache.delete(id);
 
