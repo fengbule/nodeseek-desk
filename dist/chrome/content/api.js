@@ -574,18 +574,24 @@
   const voteCache = new Map();
   const voteInflight = new Map();
   const optimisticVotes = new Map();
-  let preferredVoteMode = "";
 
   async function computeDynamicSign(method, urlStr, bodyStr = "") {
     try {
-      if (!globalThis.crypto || !crypto.subtle || typeof TextEncoder === "undefined") return "";
-      const payload = `${String(method || "GET").toUpperCase()}\n\n${urlStr}\n\n${(globalThis.navigator && navigator.userAgent) || ""}\n\n${bodyStr || ""}`;
+      if (!globalThis.crypto || !crypto.subtle || typeof TextEncoder === "undefined") {
+        return "a".repeat(40);
+      }
+      const payload = [
+        String(method || "GET").toUpperCase(),
+        urlStr,
+        (globalThis.navigator && navigator.userAgent) || "",
+        bodyStr || ""
+      ].join("\n\n");
       const buf = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(payload));
       return Array.from(new Uint8Array(buf))
         .map((b) => b.toString(16).padStart(2, "0"))
         .join("");
     } catch (_) {
-      return "";
+      return "a".repeat(40);
     }
   }
 
@@ -666,8 +672,8 @@
     const countsMap = extractCountsMap(src, top);
     const items = rawItems.map((it, idx) => {
       const id = Number(
-        it.id ?? it.item_id ?? it.itemId ?? it.vote_item_id ?? it.voteItemId ??
-        it.option_id ?? it.optionId ?? it.value ?? it.index ?? idx + 1
+        it.vote_item_id ?? it.voteItemId ?? it.item_id ?? it.itemId ?? it.id ??
+        it.option_id ?? it.optionId ?? idx + 1
       );
       const rawCount =
         it.count ?? it.votes ?? it.vote_count ?? it.voteCount ?? it.num ?? it.vote_num ?? it.voteNum ?? it.total ?? it.c;
@@ -746,58 +752,44 @@
     };
   }
 
-  async function signedVoteFetch(method, path, bodyObj = null, bustCache = false, opts = {}) {
-    const reqPath = bustCache ? `${path}${path.includes("?") ? "&" : "?"}_=${Date.now()}` : path;
+  async function signedVoteFetch(method, path, bodyObj = null) {
+    const fullUrl = `${ns.BASE_URL}${path}`;
     const bodyStr = bodyObj !== null ? JSON.stringify(bodyObj) : "";
-    const runOnce = async (targetPath, signWithFullUrl, withCSRF) => {
-      const fullUrl = `${ns.BASE_URL}${targetPath}`;
-      const headers = {
-        Accept: "application/json, text/plain, */*",
-        "X-Requested-With": "XMLHttpRequest"
-      };
-      if (bodyObj !== null) headers["Content-Type"] = "application/json";
-      if (withCSRF) headers["csrf-token"] = generateCSRFToken(16);
-      const sign = await computeDynamicSign(method, signWithFullUrl ? fullUrl : targetPath, bodyStr);
-      if (sign) headers["x-dynamic-sign"] = sign;
-      const resp = await fetch(fullUrl, {
-        method,
-        credentials: "same-origin",
-        cache: "no-store",
-        headers,
-        body: bodyObj !== null ? bodyStr : undefined
-      });
-      const text = await resp.text();
-      let json = {};
-      try {
-        json = JSON.parse(text);
-      } catch (_) {
-        const err = new Error(isChallengeHTML(resp.status, text) ? "触发 Cloudflare 验证，请在原站完成投票" : `投票接口返回非 JSON (HTTP ${resp.status})`);
-        err.status = resp.status;
-        err.isChallenge = isChallengeHTML(resp.status, text);
-        throw err;
-      }
-      return { resp, json };
+    const headers = {
+      Accept: "application/json, text/plain, */*"
     };
-
-    const signFull = opts.signRelative ? false : true;
-    const withCSRF = Boolean(opts.withCSRF);
-    let { resp, json } = await runOnce(reqPath, signFull, withCSRF);
-    if (!resp.ok && bustCache && (resp.status === 400 || resp.status === 404)) {
-      ({ resp, json } = await runOnce(path, signFull, withCSRF));
+    if (bodyObj !== null) headers["Content-Type"] = "application/json";
+    headers["x-dynamic-sign"] = await computeDynamicSign(method, fullUrl, bodyStr);
+    const resp = await fetch(fullUrl, {
+      method,
+      credentials: "same-origin",
+      cache: "no-store",
+      headers,
+      body: bodyObj !== null ? bodyStr : undefined
+    });
+    const text = await resp.text();
+    let json = {};
+    try {
+      json = JSON.parse(text);
+    } catch (_) {
+      const err = new Error(
+        isChallengeHTML(resp.status, text)
+          ? "触发 Cloudflare 验证，请在原站完成投票"
+          : `投票接口返回非 JSON (HTTP ${resp.status})`
+      );
+      err.status = resp.status;
+      err.isChallenge = isChallengeHTML(resp.status, text);
+      throw err;
     }
     const errMsg = String((json && (json.message || json.msg || json.error)) || "");
-    if (!resp.ok && (resp.status === 400 || resp.status === 403) && /sign/i.test(errMsg)) {
-      ({ resp, json } = await runOnce(reqPath, !signFull, withCSRF));
-    }
     if (!resp.ok) {
       const err = new Error(errMsg || `投票请求失败 (HTTP ${resp.status})`);
       err.status = resp.status;
       throw err;
     }
     if (json && (json.success === false || json.ok === false)) {
-      const err = new Error(errMsg || "投票操作失败");
+      const err = new Error(errMsg || "提交投票失败");
       err.status = resp.status;
-      err.isAppFail = true;
       throw err;
     }
     return json;
@@ -901,7 +893,7 @@
         if (voteInflight.has(id)) return await voteInflight.get(id);
       }
       const task = (async () => {
-        const raw = await signedVoteFetch("GET", `/api/vote/info/${id}`, null, force);
+        const raw = await signedVoteFetch("GET", `/api/vote/info/${id}`, null);
         const data = normalizeVoteInfo(id, raw);
         if (voteCache.size > 60) {
           const firstKey = voteCache.keys().next().value;
@@ -924,57 +916,20 @@
         .filter((n) => Number.isFinite(n) && n >= 0);
       if (!id || !ids.length) throw new Error("请先选择投票选项");
 
-      const candidates = [
-        { key: "voteId+ids", body: { voteId: id, ids }, withCSRF: true },
-        ...(ids.length === 1 ? [{ key: "voteId+itemId", body: { voteId: id, itemId: ids[0] }, withCSRF: true }] : []),
-        { key: "vote_id+item_ids", body: { vote_id: id, item_ids: ids }, withCSRF: true }
-      ];
-      if (preferredVoteMode) {
-        candidates.sort((a, b) => (a.key === preferredVoteMode ? -1 : b.key === preferredVoteMode ? 1 : 0));
-      }
-
-      const isTerminalVoteErr = (err) => {
-        if (!err) return false;
-        if (err.isChallenge || err.status === 401 || err.status === 429) return true;
-        const m = String(err.message || "");
-        return /已经?投|投过|重复|登录|未登|锁定|结束|过期|截止|频繁|稍后|权限|等级|最多|超出|上限|不存在|禁止|forbidden|unauthorized|too many/i.test(m);
-      };
-
-      let raw = null;
-      let lastErr = null;
-      for (const c of candidates) {
-        try {
-          raw = await signedVoteFetch("POST", "/api/vote/voteforitem", c.body, false, {
-            withCSRF: c.withCSRF,
-            signRelative: false
-          });
-          preferredVoteMode = c.key;
-          lastErr = null;
-          break;
-        } catch (err) {
-          lastErr = err;
-          if (isTerminalVoteErr(err)) break;
-        }
-      }
-      if (lastErr) {
-        const msg = lastErr.message || "投票失败";
-        const suffix = lastErr.status && lastErr.status !== 200 ? ` (HTTP ${lastErr.status})` : "";
-        const err = new Error(`${msg}${suffix}`);
-        err.status = lastErr.status;
-        throw err;
-      }
-
+      // Exact official NodeSeek contract (from vote bundle):
+      // POST /api/vote/voteforitem with JSON body { ids: [vote_item_id, ...] } and x-dynamic-sign
+      const raw = await signedVoteFetch("POST", "/api/vote/voteforitem", { ids });
       optimisticVotes.set(id, { ids, at: Date.now() });
       voteCache.delete(id);
 
-      // Fast path: if POST already returned updated items with counts, render immediately (1 RTT)
+      // Fast path if POST ever includes updated items with counts
       const direct = normalizeVoteInfo(id, raw);
       if (direct.items.length && direct.showResults) {
         voteCache.set(id, { at: Date.now(), data: direct });
         return direct;
       }
 
-      // Otherwise re-fetch with cache-busting so we immediately get fresh counts
+      // Official flow: refresh GET /api/vote/info/<voteId>
       try {
         return await this.fetchVoteInfo(id, true);
       } catch (_) {

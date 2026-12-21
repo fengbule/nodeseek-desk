@@ -3310,7 +3310,7 @@
       if (info.voterCount > 0) footParts.push(`${info.voterCount} 人参与`);
       if (!signedIn && !info.locked) footParts.push("登录后可投票");
       else if (info.pendingSync) footParts.push("已提交，等待票数同步");
-      else if (canVote && !info.showResults) footParts.push("投票后查看结果");
+      else if (canVote && !info.showResults) footParts.push("投票后查看结果 · 提交后不可修改");
       if (info.deadline) footParts.push(`截止 ${esc(info.deadline.slice(0, 16).replace("T", " "))}`);
 
       card.innerHTML = `
