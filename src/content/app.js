@@ -846,11 +846,13 @@
       );
     }
 
-    async openPost(postId, page = 1) {
+    async openPost(postId, page = 1, floor = 0) {
       this.closePopover();
       this.state.replyQuote = null;
       this.state.replyPreview = false;
-      this.pushURL(`/post-${postId}-${page}`);
+      const fl = Number(floor) || 0;
+      if (fl > 0) this.state.targetFloor = fl;
+      this.pushURL(`/post-${postId}-${page}${fl > 0 ? `#${fl}` : ""}`);
       await this.loadPost(postId, page, false);
     }
 
@@ -2021,16 +2023,21 @@
       const link = e.target.closest(".nsc-prose a");
       if (link) {
         const href = link.getAttribute("href") || "";
-        const pm = href.match(/^https:\/\/www\.nodeseek\.com\/post-(\d+)(?:-(\d+))?/);
+        const pm = href.match(/^(?:https?:\/\/www\.nodeseek\.com)?\/post-(\d+)(?:-(\d+))?(?:#(\d+))?/i);
         if (pm) {
           e.preventDefault();
-          this.openPost(Number(pm[1]), Number(pm[2] || 1));
+          const pid = Number(pm[1]);
+          const fl = pm[3] ? Number(pm[3]) : 0;
+          const pg = pm[2] ? Number(pm[2]) : fl > 0 ? Math.floor((fl - 1) / 10) + 1 : 1;
+          this.openPost(pid, pg, fl);
           return;
         }
-        const sm = href.match(/^https:\/\/www\.nodeseek\.com\/space\/(\d+)/);
+        const sm = href.match(/^(?:https?:\/\/www\.nodeseek\.com)?\/space\/(\d+)/i);
         if (sm) {
           e.preventDefault();
-          this.openProfile(Number(sm[1]), `UID ${sm[1]}`, "discussions", true);
+          const label = (link.textContent || "").trim().replace(/^@/, "");
+          const cleanName = label && !/^https?:/i.test(label) ? label : `UID ${sm[1]}`;
+          this.openProfile(Number(sm[1]), cleanName, "discussions", true);
           return;
         }
       }
@@ -2482,6 +2489,16 @@
         case "send-reply":
           this.handleSendReply();
           break;
+        case "open-dm-target": {
+          e.stopPropagation();
+          const pid = Number(btn.dataset.postId || 0);
+          const fl = Number(btn.dataset.floor || 0);
+          const pg = Number(btn.dataset.page || (fl > 0 ? Math.floor((fl - 1) / 10) + 1 : 1));
+          const notifId = Number(btn.dataset.notifId || 0);
+          if (notifId > 0) this.markNotifRead("message", notifId, false);
+          if (pid > 0) this.openPost(pid, pg, fl);
+          break;
+        }
         case "toggle-ansi-fold": {
           const wrap = btn.closest(".nsc-code-wrap");
           if (wrap) {
@@ -3713,7 +3730,7 @@
               <div class="nsc-thread-title">${!it.read ? '<span class="nsc-unread-pill">未读</span>' : ""}${actorHTML} · ${esc(it.title)}</div>
               ${it.excerpt ? `<div class="nsc-thread-excerpt">${esc(it.excerpt)}</div>` : ""}
               <div class="nsc-thread-meta">
-                <span class="nsc-meta-left">${it.floor ? `<span class="nsc-mono">#${it.floor}</span>` : it.kind === "message" ? '<span class="nsc-cat-tag">私信</span>' : ""}</span>
+                <span class="nsc-meta-left">${it.kind === "message" ? (it.postId > 0 ? `<button type="button" class="nsc-dm-quick-jump" data-action="open-dm-target" data-post-id="${it.postId}" data-page="${it.page || 1}" data-floor="${it.floor || 0}" data-notif-id="${it.rawId || 0}" title="一键跳转原帖${it.floor > 0 ? ` #${it.floor} 楼` : ""}">${it.floor > 0 ? `看 #${it.floor}` : "看帖"}</button>` : '<span class="nsc-cat-tag">私信</span>') : it.floor ? `<span class="nsc-mono">#${it.floor}</span>` : ""}</span>
                 <span class="nsc-meta-right">${esc(it.createdAt)}</span>
               </div>
             </div>`;
@@ -3929,6 +3946,11 @@
 
       if (this.state.rightMode === "dm" && this.state.activeDM) {
         const dm = this.state.activeDM;
+        const hasTargetPost = Number(dm.postId || 0) > 0;
+        const targetLabel = dm.floor > 0 ? `查看评论 #${dm.floor}` : "查看原帖";
+        const linkedUID = Number(dm.linkedUserUID || 0);
+        const linkedName = dm.linkedUserName || (linkedUID ? `UID ${linkedUID}` : "");
+        const showLinkedUserBtn = linkedUID > 0 && linkedUID !== Number(dm.peerUID || 0);
         el.innerHTML = `
           <div class="nsc-detail-header">
             <div class="nsc-crumb">
@@ -3936,8 +3958,9 @@
               <span>message</span><span>/</span><strong>${esc(dm.actor || "私信会话")}</strong>
             </div>
             <div class="nsc-detail-toolbar">
-              ${dm.peerUID ? `<button type="button" class="nsc-btn sm" data-action="open-user-popover" data-popover-trigger="user" data-uid="${dm.peerUID}" data-name="${esc(dm.actor || "")}">${I.user(13)}<span>对方资料</span></button>` : ""}
-              <button type="button" class="nsc-btn primary sm" data-action="open-native-dm" data-peer-uid="${dm.peerUID || 0}">${I.external(13)}<span>打开完整对话并回复</span></button>
+              ${showLinkedUserBtn ? `<button type="button" class="nsc-btn sm" data-action="open-user-popover" data-popover-trigger="user" data-uid="${linkedUID}" data-name="${esc(linkedName)}">${I.user(13)}<span>${esc(linkedName)}</span></button>` : ""}
+              ${dm.peerUID && !dm.isSystem ? `<button type="button" class="nsc-btn sm" data-action="open-user-popover" data-popover-trigger="user" data-uid="${dm.peerUID}" data-name="${esc(dm.actor || "")}">${I.user(13)}<span>对方资料</span></button>` : ""}
+              ${hasTargetPost ? `<button type="button" class="nsc-btn primary sm" data-action="open-dm-target" data-post-id="${dm.postId}" data-page="${dm.page || 1}" data-floor="${dm.floor || 0}">${I.link(13)}<span>${targetLabel}</span></button>` : `<button type="button" class="nsc-btn primary sm" data-action="open-native-dm" data-peer-uid="${dm.peerUID || 0}">${I.external(13)}<span>打开完整对话并回复</span></button>`}
             </div>
           </div>
           <div class="nsc-detail-scroll nsc-scroll">
@@ -3958,8 +3981,10 @@
                 </div>
                 <div class="nsc-dm-bubble nsc-prose">${dm.contentHTML || `<p>${esc(dm.excerpt || "（无消息预览）")}</p>`}</div>
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;gap:8px;flex-wrap:wrap">
-                  <span style="font-size:12px;color:var(--fg-muted)">该私信已同步标记为已读。</span>
-                  <button type="button" class="nsc-btn primary sm" data-action="open-native-dm" data-peer-uid="${dm.peerUID || 0}">${I.reply(13)}<span>前往原站回复私信</span></button>
+                  <span style="font-size:12px;color:var(--fg-muted)">${hasTargetPost ? "点击文中链接或右侧按钮可直接在工作台跳转。" : "该私信已同步标记为已读。"}</span>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    ${hasTargetPost ? `<button type="button" class="nsc-btn ghost sm" data-action="open-native-dm" data-peer-uid="${dm.peerUID || 0}">${I.external(12)}<span>原站私信</span></button><button type="button" class="nsc-btn primary sm" data-action="open-dm-target" data-post-id="${dm.postId}" data-page="${dm.page || 1}" data-floor="${dm.floor || 0}">${I.link(13)}<span>${targetLabel}</span></button>` : `<button type="button" class="nsc-btn primary sm" data-action="open-native-dm" data-peer-uid="${dm.peerUID || 0}">${I.reply(13)}<span>前往原站回复私信</span></button>`}
+                  </div>
                 </div>
               </div>
             </div>

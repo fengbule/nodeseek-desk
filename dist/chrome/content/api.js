@@ -827,11 +827,59 @@
     }
   }
 
+  function formatDMContent(rawContent) {
+    const raw = String(rawContent || "");
+    // Extract primary post/floor target and linked user from raw Markdown or HTML
+    const pm = raw.match(/(?:https?:\/\/www\.nodeseek\.com)?\/post-(\d+)(?:-(\d+))?(?:#(\d+))?/i);
+    const postId = pm ? Number(pm[1]) : 0;
+    const floor = pm && pm[3] ? Number(pm[3]) : 0;
+    const page = pm && pm[2] ? Number(pm[2]) : floor > 0 ? Math.floor((floor - 1) / 10) + 1 : 1;
+
+    const smMd = raw.match(/\[([^\]]+)\]\((?:https?:\/\/www\.nodeseek\.com)?\/space\/(\d+)\)/i);
+    const smRaw = raw.match(/(?:https?:\/\/www\.nodeseek\.com)?\/space\/(\d+)/i);
+    const linkedUserUID = smMd ? Number(smMd[2]) : smRaw ? Number(smRaw[1]) : 0;
+    const linkedUserName = smMd ? smMd[1].trim() : linkedUserUID ? `UID ${linkedUserUID}` : "";
+
+    // Convert Markdown links [label](url) safely into <a> tags before sanitizing
+    const isSafeHref = (u) => /^(https?:\/\/|\/)/i.test(String(u || "").trim());
+    let prepared = raw.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (full, label, url) => {
+      const u = String(url || "").trim();
+      if (!isSafeHref(u)) return label;
+      const escLabel = ns.escapeHTML ? ns.escapeHTML(label) : label;
+      const escUrl = ns.escapeHTML ? ns.escapeHTML(u) : u;
+      return `<a href="${escUrl}">${escLabel}</a>`;
+    });
+    // Auto-link bare internal NodeSeek URLs not already inside an href attribute or tag
+    prepared = prepared.replace(
+      /(^|[\s(>])(https?:\/\/www\.nodeseek\.com\/(?:post-\d+(?:-\d+)?(?:#\d+)?|space\/\d+))/gi,
+      (_, lead, url) => {
+        const escUrl = ns.escapeHTML ? ns.escapeHTML(url) : url;
+        return `${lead}<a href="${escUrl}">${escUrl}</a>`;
+      }
+    );
+
+    const frag = ns.sanitizeHTMLToFragment(prepared);
+    const box = document.createElement("div");
+    box.appendChild(frag);
+    const excerpt = (box.textContent || "").replace(/\s+/g, " ").trim().slice(0, 140);
+    return {
+      contentHTML: box.innerHTML,
+      excerpt,
+      postId,
+      floor,
+      page,
+      linkedUserUID,
+      linkedUserName
+    };
+  }
+  ns.formatDMContent = formatDMContent;
+
   ns.api = {
     extractUserFromDoc,
     parseFeedDocument,
     parsePostDocument,
     normalizeVoteInfo,
+    formatDMContent,
 
     getCachedVote(voteId) {
       const cached = voteCache.get(Number(voteId || 0));
@@ -1224,14 +1272,8 @@
             seenPeer.add(peerUID);
           }
           const rawId = Number(m.max_id || m.id || 0);
-          const parsedDoc = new DOMParser().parseFromString(`<div>${String(m.content || "")}</div>`, "text/html");
-          const excerpt = ((parsedDoc.body.firstChild && parsedDoc.body.firstChild.textContent) || "")
-            .replace(/\s+/g, " ")
-            .trim()
-            .slice(0, 140);
-          const frag = ns.sanitizeHTMLToFragment(String(m.content || ""));
-          const box = document.createElement("div");
-          box.appendChild(frag);
+          const dmInfo = formatDMContent(m.content || "");
+          const isSystem = peerUID === 5230 || /系统通知/.test(peerName);
           out.push({
             id: rawId || idx + 1,
             rawId,
@@ -1240,12 +1282,15 @@
             actorUID: peerUID,
             peerUID,
             isFromMe,
-            postId: 0,
-            floor: 0,
-            page: 1,
-            title: "站内私信",
-            excerpt,
-            contentHTML: box.innerHTML,
+            isSystem,
+            postId: dmInfo.postId,
+            floor: dmInfo.floor,
+            page: dmInfo.page,
+            linkedUserUID: dmInfo.linkedUserUID,
+            linkedUserName: dmInfo.linkedUserName,
+            title: isSystem ? "系统通知" : "站内私信",
+            excerpt: dmInfo.excerpt,
+            contentHTML: dmInfo.contentHTML,
             read: isFromMe || Boolean(m.viewed || m.read),
             createdAt: String(m.created_at || "").slice(0, 16).replace("T", " ")
           });

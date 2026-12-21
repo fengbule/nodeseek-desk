@@ -1634,5 +1634,27 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
   color: var(--danger);
   font-size: 11.5px;
 }
+.nsc-dm-bubble.nsc-prose a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  font-weight: 500;
+}
+.nsc-dm-bubble.nsc-prose a:hover { opacity: 0.85; }
+.nsc-dm-quick-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.nsc-dm-quick-jump:hover { background: var(--accent-soft); border-color: var(--accent); }
 `;
 })();
