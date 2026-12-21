@@ -168,7 +168,7 @@ function baseManifest() {
   return {
     manifest_version: 3,
     name: "NodeSeek Desk",
-    version: "2.5.1",
+    version: "2.5.2",
     description: "NodeSeek Desk — 将 NodeSeek 升级为极简三栏工作台，仅在 nodeseek.com 生效，支持一键切回原站。",
     icons: {
       16: "icons/icon16.png",
@@ -235,7 +235,7 @@ function buildUserscript() {
   const header = `// ==UserScript==
 // @name         NodeSeek Desk
 // @namespace    https://github.com/fengbule/nodeseek-desk
-// @version      2.5.1
+// @version      2.5.2
 // @description  NodeSeek Desk — 极简三栏工作台：全板块、出/收鸡模板、价值计算器、抽奖配置与跟踪、交易状态、我的回复标记、呼叫管理、投票卡片、私信直达、NodeImage 自动传图、智能图床防盗链、原生表情、加鸡腿、自动签到与过滤拉黑。
 // @author       fengbule
 // @license      MIT

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NodeSeek Desk
 // @namespace    https://github.com/fengbule/nodeseek-desk
-// @version      2.5.1
+// @version      2.5.2
 // @description  NodeSeek Desk — 极简三栏工作台：全板块、出/收鸡模板、价值计算器、抽奖配置与跟踪、交易状态、我的回复标记、呼叫管理、投票卡片、私信直达、NodeImage 自动传图、智能图床防盗链、原生表情、加鸡腿、自动签到与过滤拉黑。
 // @author       fengbule
 // @license      MIT
@@ -465,7 +465,7 @@
   const ns = (__nsc_scope = __nsc_scope || {});
 
   ns.BASE_URL = "https://www.nodeseek.com";
-  ns.APP_VERSION = "2.5.1";
+  ns.APP_VERSION = "2.5.2";
   ns.RSS_URL = "https://rss.nodeseek.com/";
   ns.NODEIMAGE_UPLOAD_URL = "https://api.nodeimage.com/api/upload";
   ns.NODEIMAGE_APIKEY_URL = "https://api.nodeimage.com/api/user/api-key";
@@ -11810,7 +11810,17 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
           return true;
         }
         if (act === "lucky-del") {
-          tt.removeLuckyRecord(btn.dataset.postId, btn.dataset.role);
+          const pid = btn.dataset.postId;
+          const role = btn.dataset.role;
+          const rec = tt.getLuckyRecords().find((r) => String(r.postId) === String(pid) && r.role === role);
+          const isDueUnannounced = rec && rec.role === "host" && rec.time > 0 && Date.now() >= rec.time && !rec.announced;
+          if (isDueUnannounced && typeof window !== "undefined" && typeof window.confirm === "function") {
+            if (!window.confirm(`「${rec.title || `#${pid}`}」已到开奖时间但尚未公布名单，确定从跟踪列表删除吗？（不会删除原帖）`)) {
+              return true;
+            }
+          }
+          tt.removeLuckyRecord(pid, role);
+          this.toast("已从抽奖跟踪列表移除", "info");
           this.renderModal();
           this.renderSidebar();
           return true;
@@ -12152,7 +12162,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
                   <span>#${r.postId} · ${r.count} 名 · ${r.time ? new Date(r.time).toLocaleString("zh-CN") : "时间未知"}</span>
                   <div style="display:flex;gap:6px">
                     <a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px">开奖页</a>
-                    ${due || r.announced ? `<button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px" data-modal-action="lucky-del" data-post-id="${r.postId}" data-role="${r.role}">删除</button>` : ""}
+                    <button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px;color:var(--danger)" data-modal-action="lucky-del" data-post-id="${r.postId}" data-role="${r.role}" title="从跟踪列表删除（不会删除原帖）">删除</button>
                   </div>
                 </div>
               </div>`;

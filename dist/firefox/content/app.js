@@ -6075,7 +6075,17 @@
           return true;
         }
         if (act === "lucky-del") {
-          tt.removeLuckyRecord(btn.dataset.postId, btn.dataset.role);
+          const pid = btn.dataset.postId;
+          const role = btn.dataset.role;
+          const rec = tt.getLuckyRecords().find((r) => String(r.postId) === String(pid) && r.role === role);
+          const isDueUnannounced = rec && rec.role === "host" && rec.time > 0 && Date.now() >= rec.time && !rec.announced;
+          if (isDueUnannounced && typeof window !== "undefined" && typeof window.confirm === "function") {
+            if (!window.confirm(`「${rec.title || `#${pid}`}」已到开奖时间但尚未公布名单，确定从跟踪列表删除吗？（不会删除原帖）`)) {
+              return true;
+            }
+          }
+          tt.removeLuckyRecord(pid, role);
+          this.toast("已从抽奖跟踪列表移除", "info");
           this.renderModal();
           this.renderSidebar();
           return true;
@@ -6417,7 +6427,7 @@
                   <span>#${r.postId} · ${r.count} 名 · ${r.time ? new Date(r.time).toLocaleString("zh-CN") : "时间未知"}</span>
                   <div style="display:flex;gap:6px">
                     <a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px">开奖页</a>
-                    ${due || r.announced ? `<button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px" data-modal-action="lucky-del" data-post-id="${r.postId}" data-role="${r.role}">删除</button>` : ""}
+                    <button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px;color:var(--danger)" data-modal-action="lucky-del" data-post-id="${r.postId}" data-role="${r.role}" title="从跟踪列表删除（不会删除原帖）">删除</button>
                   </div>
                 </div>
               </div>`;
