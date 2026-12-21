@@ -3946,7 +3946,7 @@
       if (!expanded) {
         box.innerHTML = `
           <div class="nsc-composer-compact-row">
-            <textarea id="nsc-reply-input" rows="1" placeholder="${this.state.user.signedIn ? "回复此主题...（点击展开工具栏，支持拖拽/粘贴图片）" : "请先登录 NodeSeek 后回复..."}">${esc(this.state.replyText)}</textarea>
+            <textarea id="nsc-reply-input" rows="1" placeholder="${this.state.user.signedIn ? "回复此主题...（支持拖拽 / 粘贴图片）" : "请先登录 NodeSeek 后回复..."}">${esc(this.state.replyText)}</textarea>
             <button type="button" class="nsc-send-btn" data-action="send-reply" ${this.state.replySending ? "disabled" : ""} title="发送回复">${I.arrowUp(15)}</button>
           </div>
         `;
