@@ -3,7 +3,7 @@
   const ns = (globalThis.NSCodex = globalThis.NSCodex || {});
 
   ns.BASE_URL = "https://www.nodeseek.com";
-  ns.APP_VERSION = "2.6.1";
+  ns.APP_VERSION = "2.6.2";
   ns.RSS_URL = "https://rss.nodeseek.com/";
   ns.NODEIMAGE_UPLOAD_URL = "https://api.nodeimage.com/api/upload";
   ns.NODEIMAGE_APIKEY_URL = "https://api.nodeimage.com/api/user/api-key";

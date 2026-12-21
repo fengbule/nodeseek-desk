@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NodeSeek Desk
 // @namespace    https://github.com/fengbule/nodeseek-desk
-// @version      2.6.1
+// @version      2.6.2
 // @description  NodeSeek Desk — 极简三栏工作台：NS 热榜与交易抽奖速览、多页筛选排序、资料浮窗一键私信、多图缩放灯箱、板块自定义排序、信任分评估、签名档开关、最近关闭恢复、出/收鸡模板、价值计算器、抽奖统计与跟踪、交易状态、投票卡片、NodeImage 自动传图与自动签到。
 // @author       fengbule
 // @license      MIT
@@ -467,7 +467,7 @@
   const ns = (__nsc_scope = __nsc_scope || {});
 
   ns.BASE_URL = "https://www.nodeseek.com";
-  ns.APP_VERSION = "2.6.1";
+  ns.APP_VERSION = "2.6.2";
   ns.RSS_URL = "https://rss.nodeseek.com/";
   ns.NODEIMAGE_UPLOAD_URL = "https://api.nodeimage.com/api/upload";
   ns.NODEIMAGE_APIKEY_URL = "https://api.nodeimage.com/api/user/api-key";
@@ -2798,7 +2798,7 @@
         }
         return { ok: false, error: (res && res.message) || "接口未确认发送成功", fallbackURL };
       } catch (err) {
-        return { ok: false, error: err.message || "当前环境暂不支持应用内直发私信", fallbackURL };
+        return { ok: false, error: err.message || "站点暂未开放应用内直发接口", fallbackURL };
       }
     },
 
@@ -6324,6 +6324,69 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
   gap: 5px;
 }
 .nsc-pop-dm-btn:hover { background: var(--accent); color: #fff; border-color: var(--accent); }
+.nsc-user-result-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+.nsc-user-result-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+.nsc-user-result-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+.nsc-user-result-meta {
+  min-width: 0;
+  flex: 1;
+}
+.nsc-user-result-name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.nsc-user-result-sub {
+  font-size: 11px;
+  color: var(--fg-muted);
+  margin-top: 1px;
+}
+.nsc-user-result-btns {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.nsc-dm-inline-err {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(245, 185, 66, 0.35);
+  background: var(--amber-soft);
+  color: var(--fg);
+  font-size: 12px;
+  line-height: 1.5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 @media (max-width: 520px) {
   .nsc-lucky-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -6827,6 +6890,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
 
         dmReplyDraft: "",
         dmSending: false,
+        dmLastError: "",
 
         floatCalc: null, // { open, x, y, targetId, calc, rates, rateStatus, matchedCount, sourcePostId }
 
@@ -9756,10 +9820,42 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         return;
       }
 
+      if (act === "search-mode-tab" && this.state.modal && this.state.modal.type === "search") {
+        const inp = this.modalHost.querySelector("#nsc-modal-search");
+        this.state.modal.draft = inp ? inp.value : (this.state.modal.draft || "");
+        this.state.modal.mode = btn.dataset.mode === "user" ? "user" : "post";
+        this.renderModal();
+        return;
+      }
+
+      if (act === "search-user-open" && this.state.modal && this.state.modal.type === "search") {
+        const uid = Number(btn.dataset.uid || 0);
+        const name = btn.dataset.name || "";
+        this.state.modal = null;
+        this.renderModal();
+        if (uid > 0) this.openProfile(uid, name, "discussions", true);
+        return;
+      }
+
+      if (act === "search-user-dm" && this.state.modal && this.state.modal.type === "search") {
+        const uid = Number(btn.dataset.uid || 0);
+        const name = btn.dataset.name || "";
+        this.state.modal = null;
+        this.renderModal();
+        if (uid > 0) this.openDMWithUser(uid, name);
+        return;
+      }
+
       if (act === "submit-search") {
         const input = this.modalHost.querySelector("#nsc-modal-search");
         const q = (input && input.value.trim()) || "";
         if (!q) return;
+        const mode = (this.state.modal && this.state.modal.mode) || "post";
+        if (mode === "user") {
+          this.state.modal.draft = q;
+          this.runModalUserSearch(q);
+          return;
+        }
         this.state.view = "search";
         this.state.query = q;
         this.state.page = 1;
@@ -11140,11 +11236,18 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
                 </div>
                 ${bubblesHTML}
                 ${canReplyInline ? `<div class="nsc-dm-composer">
-                  <textarea id="nsc-dm-reply-input" class="nsc-textarea" style="min-height:74px" placeholder="回复 ${esc(dm.actor || "")}...（若站点限制直发，将自动复制草稿并引导前往原站对话）">${esc(this.state.dmReplyDraft || "")}</textarea>
+                  <textarea id="nsc-dm-reply-input" class="nsc-textarea" style="min-height:74px" placeholder="回复 ${esc(dm.actor || "")}...（发送失败时会保留草稿，不会自动跳走）">${esc(this.state.dmReplyDraft || "")}</textarea>
+                  ${this.state.dmLastError ? `<div class="nsc-dm-inline-err">
+                    <span>${esc(this.state.dmLastError)}</span>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap">
+                      <button type="button" class="nsc-btn sm" data-action="dm-copy-draft">复制草稿</button>
+                      <a class="nsc-btn primary sm" href="${esc(`${ns.BASE_URL}/notification#/message?mode=talk&to=${dm.peerUID || 0}`)}" target="_blank" rel="noopener noreferrer">${I.external(12)}<span>新标签去原站发送</span></a>
+                    </div>
+                  </div>` : ""}
                   <div class="nsc-dm-composer-foot">
-                    <span style="font-size:11.5px;color:var(--fg-muted)">也可随时点击右侧按钮前往原站查看历史完整对话。</span>
+                    <span style="font-size:11.5px;color:var(--fg-muted)">不会自动跳转原站；如需在原站继续对话可点击右侧按钮。</span>
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                      <button type="button" class="nsc-btn ghost sm" data-action="open-native-dm" data-peer-uid="${dm.peerUID || 0}">${I.external(12)}<span>原站对话</span></button>
+                      <a class="nsc-btn ghost sm" href="${esc(`${ns.BASE_URL}/notification#/message?mode=talk&to=${dm.peerUID || 0}`)}" target="_blank" rel="noopener noreferrer">${I.external(12)}<span>新标签原站对话</span></a>
                       <button type="button" class="nsc-btn primary sm" data-action="dm-send-reply" ${this.state.dmSending ? "disabled" : ""}>${I.reply(13)}<span>${this.state.dmSending ? "发送中..." : "发送私信"}</span></button>
                     </div>
                   </div>
@@ -11883,34 +11986,73 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       }
 
       if (m.type === "search") {
+        const mode = m.mode === "user" ? "user" : "post";
+        const val = m.draft !== undefined ? m.draft : (mode === "user" ? "" : this.state.query);
+        let userResultsHTML = "";
+        if (mode === "user") {
+          if (m.userSearching) {
+            userResultsHTML = `<div class="nsc-skeleton" style="height:48px;margin-top:8px"></div>`.repeat(3);
+          } else if (m.userError) {
+            userResultsHTML = `<div class="nsc-notice-bar" style="margin-top:8px;border-radius:8px;border:1px solid var(--border)">${esc(m.userError)}</div>`;
+          } else if (Array.isArray(m.userResults)) {
+            if (!m.userResults.length) {
+              userResultsHTML = `<div class="nsc-empty" style="height:100px;margin-top:8px"><p style="margin:0;font-size:12.5px">未找到匹配用户。可尝试直接输入数字 UID（如 81230）精准查找。</p></div>`;
+            } else {
+              userResultsHTML = `<div class="nsc-user-result-list">${m.userResults.map((u) => {
+                const tr = u.regDays !== undefined && ns.extras ? ns.extras.calcUserTrustScore(u) : null;
+                return `<div class="nsc-user-result-card">
+                  <div class="nsc-user-result-left">
+                    ${u.avatar ? `<img class="nsc-avatar sm" src="${esc(u.avatar)}" alt="" referrerpolicy="no-referrer">` : `<span class="nsc-avatar sm">${esc(initialLetter(u.username))}</span>`}
+                    <div class="nsc-user-result-meta">
+                      <div class="nsc-user-result-name">
+                        <span>${esc(u.username)}</span>
+                        ${u.rank !== null && u.rank !== undefined ? `<span class="${lvBadgeClass(u.rank)}">Lv${u.rank}</span>` : ""}
+                        ${tr ? `<span class="nsc-trust-pill ${tr.level}" title="${esc(tr.summary)}">${tr.score}分</span>` : ""}
+                      </div>
+                      <div class="nsc-user-result-sub">UID ${u.uid}${u.regDays ? ` · 注册 ${u.regDays} 天` : ""}${u.sourceLabel ? ` · ${esc(u.sourceLabel)}` : ""}</div>
+                    </div>
+                  </div>
+                  <div class="nsc-user-result-btns">
+                    <button type="button" class="nsc-btn sm" data-modal-action="search-user-open" data-uid="${u.uid}" data-name="${esc(u.username)}">主页</button>
+                    <button type="button" class="nsc-btn primary sm" data-modal-action="search-user-dm" data-uid="${u.uid}" data-name="${esc(u.username)}">私信</button>
+                  </div>
+                </div>`;
+              }).join("")}</div>`;
+            }
+          }
+        }
         this.modalHost.innerHTML = `
           <div class="nsc-backdrop">
-            <div class="nsc-modal" style="max-width:500px">
+            <div class="nsc-modal" style="max-width:520px">
               <div class="nsc-modal-head">
                 <span>搜索 & 命令面板</span>
                 <button type="button" class="nsc-btn ghost icon-only" data-modal-action="close">${I.close(15)}</button>
               </div>
               <div class="nsc-modal-body">
-                <input id="nsc-modal-search" class="nsc-input" type="search" value="${esc(this.state.query)}" placeholder="输入关键词搜索帖子，或选择下方快捷命令..." autofocus>
-                <div class="nsc-cmd-list">
+                <div class="nsc-tpl-tabs" style="margin-bottom:10px;padding-bottom:6px">
+                  <button type="button" class="nsc-tpl-tab ${mode === "post" ? "active" : ""}" data-modal-action="search-mode-tab" data-mode="post">搜索帖子</button>
+                  <button type="button" class="nsc-tpl-tab ${mode === "user" ? "active" : ""}" data-modal-action="search-mode-tab" data-mode="user">搜索个人 / UID</button>
+                </div>
+                <input id="nsc-modal-search" class="nsc-input" type="search" value="${esc(val)}" placeholder="${mode === "user" ? "输入用户名或数字 UID（例如：81230 或 phaimon）..." : "输入关键词搜索帖子，或选择下方快捷命令..."}" autofocus>
+                ${mode === "user" ? userResultsHTML : `<div class="nsc-cmd-list">
                   <button type="button" class="nsc-cmd-item" data-modal-action="cmd" data-cmd="checkin"><span class="left">${I.checkCircle(14)} 立即签到（固定 +5 鸡腿）</span><span class="hint">Attendance</span></button>
                   <button type="button" class="nsc-cmd-item" data-modal-action="cmd" data-cmd="new-post"><span class="left">${I.plus(14)} 新建主题</span><span class="hint">Alt+N</span></button>
                   <button type="button" class="nsc-cmd-item" data-modal-action="cmd" data-cmd="my-profile"><span class="left">${I.user(14)} 打开我的个人主页</span><span class="hint">Space</span></button>
                   <button type="button" class="nsc-cmd-item" data-modal-action="cmd" data-cmd="center"><span class="left">${I.shield(14)} 过滤、拉黑与签到日志</span><span class="hint">Manage</span></button>
                   <button type="button" class="nsc-cmd-item" data-modal-action="cmd" data-cmd="theme"><span class="left">${I.moon(14)} 切换深色 / 浅色 / 跟随系统</span><span class="hint">Theme</span></button>
                   <button type="button" class="nsc-cmd-item" data-modal-action="cmd" data-cmd="original"><span class="left">${I.swap(14)} 切回原站 NodeSeek</span><span class="hint">Alt+O</span></button>
-                </div>
+                </div>`}
               </div>
               <div class="nsc-modal-foot">
                 <button type="button" class="nsc-btn" data-modal-action="close">取消</button>
-                <button type="button" class="nsc-btn primary" data-modal-action="submit-search">搜索帖子</button>
+                <button type="button" class="nsc-btn primary" data-modal-action="submit-search">${mode === "user" ? "搜索用户" : "搜索帖子"}</button>
               </div>
             </div>
           </div>`;
         const inp = this.modalHost.querySelector("#nsc-modal-search");
         if (inp) {
           inp.focus();
-          inp.select();
+          if (mode === "post") inp.select();
           inp.addEventListener("keydown", (e) => {
             if (e.key === "Enter") {
               e.preventDefault();
@@ -12420,6 +12562,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         createdAt: ""
       };
       this.state.dmReplyDraft = "";
+      this.state.dmLastError = "";
       this.state.mobileDetail = true;
       this.renderDetail(false);
       // Focus DM reply box for instant typing
@@ -12472,6 +12615,127 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       }
     }
 
+    async runModalUserSearch(rawQuery) {
+      const m = this.state.modal;
+      if (!m || m.type !== "search") return;
+      const q = String(rawQuery || "").trim();
+      const lq = q.toLowerCase();
+      m.mode = "user";
+      m.draft = q;
+      m.userSearching = true;
+      m.userError = "";
+      m.userResults = [];
+      this.renderModal();
+
+      const byUid = new Map();
+      const addCandidate = (uid, username, avatar = "", sourceLabel = "", extra = {}) => {
+        const id = Number(uid || 0);
+        const nm = String(username || "").trim();
+        if (!id || !nm) return;
+        if (!byUid.has(id)) {
+          byUid.set(id, Object.assign({
+            uid: id,
+            username: nm,
+            avatar: avatar || `${ns.BASE_URL}/avatar/${id}.png`,
+            rank: null,
+            sourceLabel
+          }, extra));
+        }
+      };
+
+      try {
+        // Case 1: Pure numeric UID or "UID 12345"
+        const uidMatch = q.match(/^(?:uid\s*)?(\d+)$/i);
+        if (uidMatch) {
+          const info = await ns.api.fetchUserInfo(Number(uidMatch[1]));
+          if (info && info.uid) {
+            addCandidate(info.uid, info.username, info.avatar, "UID 精确匹配", info);
+          }
+        } else {
+          // Case 2: Match local caches (0ms) + /search?q=<name> author harvest
+          for (const it of this.state.items || []) {
+            if (it && it.authorUID && String(it.author || "").toLowerCase().includes(lq)) {
+              addCandidate(it.authorUID, it.author, it.avatar, "当前列表");
+            }
+          }
+          if (this.state.post) {
+            if (this.state.post.authorUID && String(this.state.post.author || "").toLowerCase().includes(lq)) {
+              addCandidate(this.state.post.authorUID, this.state.post.author, this.state.post.avatar, "当前帖");
+            }
+            for (const c of this.state.post.comments || []) {
+              if (c && c.authorUID && String(c.author || "").toLowerCase().includes(lq)) {
+                addCandidate(c.authorUID, c.author, c.avatar, "当前帖评论");
+              }
+            }
+          }
+          if (ns.api._userCache) {
+            for (const entry of ns.api._userCache.values()) {
+              const u = entry && entry.data;
+              if (u && u.uid && String(u.username || "").toLowerCase().includes(lq)) {
+                addCandidate(u.uid, u.username, u.avatar, "已浏览资料", u);
+              }
+            }
+          }
+          for (const f of this.prefs.friends || []) {
+            if (f && f.uid && String(f.name || "").toLowerCase().includes(lq)) {
+              addCandidate(f.uid, f.name, "", "特别关注");
+            }
+          }
+          for (const b of this.prefs.blacklist || []) {
+            if (b && b.uid && String(b.name || "").toLowerCase().includes(lq)) {
+              addCandidate(b.uid, b.name, "", "拉黑列表");
+            }
+          }
+          for (const h of getHistoryList()) {
+            if (h && h.authorUID && String(h.author || "").toLowerCase().includes(lq)) {
+              addCandidate(h.authorUID, h.author, h.avatar, "浏览历史");
+            }
+          }
+          // Search forum posts by query to discover authors not in local cache
+          try {
+            const sres = await ns.api.search(q, 1);
+            for (const it of (sres && sres.items) || []) {
+              if (it && it.authorUID && String(it.author || "").toLowerCase().includes(lq)) {
+                addCandidate(it.authorUID, it.author, it.avatar, "全站检索");
+              }
+            }
+          } catch (_) {}
+        }
+
+        let results = Array.from(byUid.values());
+        results.sort((a, b) => {
+          const an = String(a.username || "").toLowerCase();
+          const bn = String(b.username || "").toLowerCase();
+          const as = an === lq ? 0 : an.startsWith(lq) ? 1 : 2;
+          const bs = bn === lq ? 0 : bn.startsWith(lq) ? 1 : 2;
+          return as - bs || a.uid - b.uid;
+        });
+        results = results.slice(0, 12);
+
+        // Hydrate top 6 users missing rank/regDays
+        const needInfo = results.filter((u) => u.rank === null || u.regDays === undefined).slice(0, 6);
+        await Promise.allSettled(
+          needInfo.map(async (u) => {
+            const info = await ns.api.fetchUserInfo(u.uid);
+            if (info) Object.assign(u, info);
+          })
+        );
+
+        if (this.state.modal && this.state.modal.type === "search") {
+          this.state.modal.userResults = results;
+        }
+      } catch (err) {
+        if (this.state.modal && this.state.modal.type === "search") {
+          this.state.modal.userError = err.message || "搜索用户失败";
+        }
+      } finally {
+        if (this.state.modal && this.state.modal.type === "search") {
+          this.state.modal.userSearching = false;
+          this.renderModal();
+        }
+      }
+    }
+
     async handleSendDMReply() {
       const dm = this.state.activeDM;
       if (!dm || !dm.peerUID || this.state.dmSending) return;
@@ -12481,11 +12745,13 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         return;
       }
       this.state.dmSending = true;
+      this.state.dmLastError = "";
       this.renderDetail(true);
       try {
         const res = await ns.api.sendDMMessage(dm.peerUID, text);
-        if (res && res.ok) {
+        if (res && res.ok === true) {
           this.state.dmReplyDraft = "";
+          this.state.dmLastError = "";
           this.toast("私信已发送", "success");
           if (this.state.view === "notifications" && this.state.notifTab === "message") {
             this.loadList(false);
@@ -12494,11 +12760,12 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
           if (navigator.clipboard) {
             try { await navigator.clipboard.writeText(text); } catch (_) {}
           }
-          this.toast(`站点未开放直发接口（${(res && res.error) || "需在原站发送"}），草稿已复制，正在打开原站对话页`, "info");
-          this.onSwitchOriginal((res && res.fallbackURL) || `/notification#/message?mode=talk&to=${dm.peerUID}`);
+          this.state.dmLastError = `暂未直发成功（${(res && res.error) || "站点未开放公开直发接口"}）。草稿已自动复制到剪贴板，不会跳离工作台。`;
+          this.toast("未直发成功，草稿已复制（可点新标签去原站发送）", "info");
         }
       } catch (err) {
-        this.toast(err.message || "发送私信失败", "error");
+        this.state.dmLastError = err.message || "发送私信失败";
+        this.toast(this.state.dmLastError, "error");
       } finally {
         this.state.dmSending = false;
         this.renderDetail(true);

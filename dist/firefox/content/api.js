@@ -1422,7 +1422,7 @@
         }
         return { ok: false, error: (res && res.message) || "接口未确认发送成功", fallbackURL };
       } catch (err) {
-        return { ok: false, error: err.message || "当前环境暂不支持应用内直发私信", fallbackURL };
+        return { ok: false, error: err.message || "站点暂未开放应用内直发接口", fallbackURL };
       }
     },
 
