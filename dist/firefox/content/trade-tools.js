@@ -175,6 +175,149 @@
     return res;
   }
 
+  function normalizeDateYMD(raw) {
+    const m = String(raw || "").trim().match(/(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})/);
+    if (!m) return "";
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return "";
+    const p = (n) => String(n).padStart(2, "0");
+    return `${y}-${p(mo)}-${p(d)}`;
+  }
+
+  function mapCurrencyToken(tok) {
+    const s = String(tok || "").trim().toUpperCase();
+    const table = {
+      "$": "USD 美元", "USD": "USD 美元", "刀": "USD 美元", "美元": "USD 美元", "美金": "USD 美元",
+      "¥": "CNY 人民币", "￥": "CNY 人民币", "CNY": "CNY 人民币", "RMB": "CNY 人民币", "元": "CNY 人民币", "人民币": "CNY 人民币", "块": "CNY 人民币",
+      "€": "EUR 欧元", "EUR": "EUR 欧元", "欧": "EUR 欧元", "欧元": "EUR 欧元",
+      "£": "GBP 英镑", "GBP": "GBP 英镑", "镑": "GBP 英镑", "英镑": "GBP 英镑",
+      "HK$": "HKD 港元", "HKD": "HKD 港元", "港元": "HKD 港元", "港币": "HKD 港元",
+      "S$": "SGD 新加坡元", "SGD": "SGD 新加坡元", "新币": "SGD 新加坡元",
+      "C$": "CAD 加拿大元", "CAD": "CAD 加拿大元", "加元": "CAD 加拿大元",
+      "A$": "AUD 澳元", "AUD": "AUD 澳元", "澳元": "AUD 澳元",
+      "JPY": "JPY 日元", "日元": "JPY 日元",
+      "KRW": "KRW 韩元", "韩元": "KRW 韩元",
+      "TWD": "TWD 新台币", "新台币": "TWD 新台币"
+    };
+    if (table[s]) return table[s];
+    return Object.keys(CALC_CURRENCIES).find((k) => k.startsWith(s + " ")) || "";
+  }
+
+  function mapCycleToken(tok) {
+    const s = String(tok || "").trim().toLowerCase();
+    if (/五年|5\s*年|5\s*yr/.test(s)) return "五年付";
+    if (/三年|3\s*年|3\s*yr/.test(s)) return "三年付";
+    if (/两年|二年|2\s*年|2\s*yr/.test(s)) return "两年付";
+    if (/半年|semi/.test(s)) return "半年付";
+    if (/季|quarter|\/q\b/.test(s)) return "季付";
+    if (/年|year|annual|\/yr\b/.test(s)) return "年付";
+    if (/月|month|\/mo\b/.test(s)) return "月付";
+    return "";
+  }
+
+  // Extract renewal amount, currency, billing cycle, expiry date, and asking price from any NodeSeek post
+  function parseTradeParamsFromPost(post) {
+    if (!post) return { amount: "", currency: "USD 美元", cycle: "月付", expiryDate: "", askingPrice: "", matchedCount: 0 };
+    const title = String(post.title || "");
+    const rawMd = String(post.opMarkdown || "");
+    const rawHtml = String(post.contentHTML || "").replace(/<br\s*\/?>/gi, "\n").replace(/<\/(?:p|div|li|tr|h\d)>/gi, "\n").replace(/<[^>]+>/g, " ");
+    const text = `${title}\n${rawMd || rawHtml}`.replace(/\r/g, "").replace(/[ \t]+/g, " ");
+
+    let amount = "";
+    let currency = "";
+    let cycle = "";
+    let expiryDate = "";
+    let askingPrice = "";
+
+    // 1) Structured template line: - **续费**：USD 49.9 / 年付  OR  | 续费 | USD 49.9 / 年付 |
+    const mTplRenew = text.match(/续费[金额参考]*\s*(?:\*\*)?\s*[：:|]\s*(HK\$|S\$|C\$|A\$|[A-Z]{3}|[¥￥$€£])?\s*([\d]+(?:\.\d+)?)\s*(USD|CNY|EUR|GBP|JPY|HKD|SGD|TWD|CAD|AUD|KRW|刀|元|欧|欧元|英镑|日元|港元|港币|新币|加元|澳元|人民币)?(?:\s*[\/每]\s*(五年付?|三年付?|两年付?|半年付?|季付?|年付?|月付?|mo|month|yr|year|quarter))?/i);
+    if (mTplRenew) {
+      amount = mTplRenew[2];
+      currency = mapCurrencyToken(mTplRenew[1] || mTplRenew[3] || "");
+      if (mTplRenew[4]) cycle = mapCycleToken(mTplRenew[4]);
+    }
+
+    // 2) Cycle + amount informal Chinese/English: 年付 49.9 刀, 月付$5.99, €5.99/month, 49.9 USD/yr
+    if (!amount) {
+      const mCycAmt = text.match(/(五年付?|三年付?|两年付?|二年付?|半年付?|季付?|年付?|月付?|每月|每年|每季)\s*(?:续费)?\s*(HK\$|S\$|C\$|A\$|[A-Z]{3}|[¥￥$€£])?\s*([\d]+(?:\.\d+)?)\s*(USD|CNY|RMB|EUR|GBP|JPY|HKD|SGD|TWD|CAD|AUD|KRW|刀|元|美元|美金|欧|欧元|英镑|日元|港元|港币|新币|加元|澳元|人民币)?/i);
+      if (mCycAmt) {
+        cycle = mapCycleToken(mCycAmt[1]);
+        amount = mCycAmt[3];
+        currency = mapCurrencyToken(mCycAmt[2] || mCycAmt[4] || "");
+      }
+    }
+    if (!amount) {
+      const mSym = text.match(/(HK\$|S\$|C\$|A\$|[€£$¥￥])\s*([\d]+(?:\.\d+)?)\s*(?:\/|每|\s)\s*(五年|三年|两年|半年|季|年|月|mo|month|yr|year|quarter)/i);
+      if (mSym) {
+        currency = mapCurrencyToken(mSym[1]);
+        amount = mSym[2];
+        cycle = mapCycleToken(mSym[3]);
+      }
+    }
+    if (!amount) {
+      const mCode = text.match(/([\d]+(?:\.\d+)?)\s*(USD|CNY|RMB|EUR|GBP|JPY|HKD|SGD|TWD|CAD|AUD|KRW|刀|欧元|英镑|日元|港元|港币|新币|加元|澳元)\s*(?:\/|每|\s)\s*(五年|三年|两年|半年|季|年|月|mo|month|yr|year|quarter)?/i);
+      if (mCode) {
+        amount = mCode[1];
+        currency = mapCurrencyToken(mCode[2]);
+        if (mCode[3]) cycle = mapCycleToken(mCode[3]);
+      }
+    }
+
+    // 3) Fallback cycle detection
+    if (!cycle) {
+      const mCyc = text.match(/(五年付|三年付|两年付|半年付|季付|年付|月付|monthly|quarterly|annual|yearly|semi-annual|\/mo\b|\/yr\b|\/year\b|\/month\b)/i);
+      if (mCyc) cycle = mapCycleToken(mCyc[1]);
+    }
+
+    // 4) Expiry date (prefer explicitly labeled, fallback to any valid future/recent date)
+    const mExp = text.match(/(?:到期|过期|有效期|expires?|exp\.?|next\s*due|valid\s*until)(?:\*\*)?[^0-9\n]{0,12}(\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2})/i);
+    if (mExp) {
+      expiryDate = normalizeDateYMD(mExp[1]);
+    }
+    if (!expiryDate) {
+      const allDates = text.match(/\d{4}\s*[-/.年]\s*\d{1,2}\s*[-/.月]\s*\d{1,2}/g) || [];
+      const today = todayISO();
+      for (const ds of allDates) {
+        const ymd = normalizeDateYMD(ds);
+        if (ymd && ymd >= today) {
+          expiryDate = ymd;
+          break;
+        }
+      }
+    }
+
+    // 5) Asking price (for instant premium/discount diff)
+    const mAskTpl = text.match(/预出总价\s*(?:\*\*)?\s*[：:|]\s*¥?\s*([\d]+(?:\.\d+)?)/);
+    const mAskLbl = text.match(/(?:明盘|一口价|售价|出价|总价|出)\s*[：:]?\s*[¥￥]?\s*([\d]+(?:\.\d+)?)\s*(?:元|r|块|rmb|cny)?/i);
+    const mAskPre = title.match(/[¥￥]\s*([\d]+(?:\.\d+)?)/) || title.match(/([\d]+(?:\.\d+)?)\s*(?:元|r|块)?\s*出/i);
+    if (mAskTpl) askingPrice = mAskTpl[1];
+    else if (mAskPre) askingPrice = mAskPre[1];
+    else if (mAskLbl && mAskLbl[1] !== amount) askingPrice = mAskLbl[1];
+
+    const matchedCount = [amount, currency, cycle, expiryDate, askingPrice].filter(Boolean).length;
+    return {
+      amount: amount || "",
+      currency: currency || "USD 美元",
+      cycle: cycle || "月付",
+      expiryDate: expiryDate || "",
+      askingPrice: askingPrice || "",
+      matchedCount
+    };
+  }
+
+  function parseLuckyImportInput(rawInput) {
+    const s = String(rawInput || "").trim();
+    if (!s) return null;
+    const fromLink = parseLuckyLinkFromText(s);
+    if (fromLink) return fromLink;
+    const pm = s.match(/post-(\d+)/i) || s.match(/^(\d{4,})$/);
+    if (pm) {
+      return { postId: Number(pm[1]), time: 0, count: 1, start: 1, dedupe: true };
+    }
+    return null;
+  }
+
   // Exact backward whole-cycle remaining value formula (no month-end drift)
   function calcRemainingValue(values) {
     const expiry = parseDateUTC(values && values.expiryDate);
@@ -840,6 +983,8 @@
     recordMyReply,
     hasRepliedPost,
     getMyReplyFloors,
+    parseTradeParamsFromPost,
+    parseLuckyImportInput,
     STATUS_TAG_RE
   };
 })();
