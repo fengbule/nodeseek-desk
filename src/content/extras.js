@@ -447,6 +447,47 @@
     return next;
   }
 
+  // ===== 8. Temporary / Timed Keyword Mute =====
+  function pruneExpiredTempMutes(list, now = Date.now()) {
+    if (!Array.isArray(list)) return [];
+    return list.filter((it) => it && String(it.kw || "").trim() && Number(it.expiresAt || 0) > now);
+  }
+
+  function formatRemainingTime(expiresAt, now = Date.now()) {
+    const diff = Number(expiresAt || 0) - now;
+    if (diff <= 0) return "已过期";
+    const totalMin = Math.max(1, Math.ceil(diff / 60000));
+    const d = Math.floor(totalMin / 1440);
+    const h = Math.floor((totalMin % 1440) / 60);
+    const m = totalMin % 60;
+    if (d > 0) return `剩 ${d}天${h > 0 ? `${h}小时` : ""}`;
+    if (h > 0) return `剩 ${h}小时${m > 0 ? `${m}分` : ""}`;
+    return `剩 ${m}分钟`;
+  }
+
+  function matchTempMute(item, list, now = Date.now()) {
+    if (!Array.isArray(list) || !list.length) return null;
+    const hay = `${(item && item.title) || ""} ${(item && item.author) || ""}`.toLowerCase();
+    if (!hay.trim()) return null;
+    for (const entry of list) {
+      if (!entry) continue;
+      const kw = String(entry.kw || "").trim().toLowerCase();
+      const exp = Number(entry.expiresAt || 0);
+      if (kw && exp > now && hay.includes(kw)) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  function parseTempMuteDurationMs(amount, unit = "days") {
+    const n = Number(amount || 0);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    const clamped = Math.min(365, n);
+    if (unit === "hours") return Math.round(Math.min(720, clamped) * 3600000);
+    return Math.round(clamped * 86400000);
+  }
+
   ns.extras = {
     RECENTLY_CLOSED_KEY,
     RECENTLY_CLOSED_MAX,
@@ -464,6 +505,10 @@
     htmlToPlainText,
     cleanAffURL,
     getAffCleanedTotal,
-    addAffCleanedCount
+    addAffCleanedCount,
+    pruneExpiredTempMutes,
+    formatRemainingTime,
+    matchTempMute,
+    parseTempMuteDurationMs
   };
 })();

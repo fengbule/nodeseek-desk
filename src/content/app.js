@@ -422,9 +422,15 @@
     }
 
     matchMuteKeyword(item) {
+      const hay = `${item.title || ""} ${item.author || ""}`.toLowerCase();
+      if (Array.isArray(this.prefs.tempMuteKeywords) && this.prefs.tempMuteKeywords.length && ns.extras && ns.extras.matchTempMute) {
+        const hitTemp = ns.extras.matchTempMute(item, this.prefs.tempMuteKeywords);
+        if (hitTemp) {
+          return `${hitTemp.kw} · ${ns.extras.formatRemainingTime(hitTemp.expiresAt)}`;
+        }
+      }
       const mutes = parseKeywords(this.prefs.muteKeywords);
       if (!mutes.length) return "";
-      const hay = `${item.title || ""} ${item.author || ""}`.toLowerCase();
       return mutes.find((kw) => hay.includes(kw)) || "";
     }
 
@@ -3277,6 +3283,63 @@
         return;
       }
 
+      if (act === "center-add-tempmute") {
+        const kwInp = this.modalHost.querySelector("#nsc-tm-kw");
+        const amtInp = this.modalHost.querySelector("#nsc-tm-amt");
+        const unitSel = this.modalHost.querySelector("#nsc-tm-unit");
+        const rawKw = (kwInp && kwInp.value.trim()) || "";
+        const kws = parseKeywords(rawKw);
+        if (!kws.length) {
+          this.toast("请输入要临时屏蔽的关键词", "info");
+          return;
+        }
+        const amt = Number((amtInp && amtInp.value) || 2);
+        const unit = (unitSel && unitSel.value) || "days";
+        const ms = ns.extras ? ns.extras.parseTempMuteDurationMs(amt, unit) : Math.max(1, amt) * 86400000;
+        if (ms <= 0) {
+          this.toast("请输入有效的屏蔽时长", "error");
+          return;
+        }
+        const now = Date.now();
+        const expiresAt = now + ms;
+        const label = `${amt}${unit === "hours" ? "小时" : "天"}`;
+        const cur = ns.extras ? ns.extras.pruneExpiredTempMutes(this.prefs.tempMuteKeywords, now) : (this.prefs.tempMuteKeywords || []).slice();
+        const kwSet = new Set(kws);
+        const next = cur.filter((x) => !kwSet.has(String(x.kw || "").toLowerCase()));
+        for (const kw of kws) {
+          next.unshift({ kw, expiresAt, createdAt: now, label });
+        }
+        ns.savePrefs({ tempMuteKeywords: next }).then((p) => {
+          this.prefs = p;
+          this.toast(`已定时屏蔽 ${kws.length} 个词（${label}后自动解除）`, "success");
+          this.renderModal();
+          this.renderList(true);
+        });
+        return;
+      }
+
+      if (act === "center-del-tempmute") {
+        const targetKw = String(btn.dataset.kw || "").toLowerCase();
+        const now = Date.now();
+        const next = (ns.extras ? ns.extras.pruneExpiredTempMutes(this.prefs.tempMuteKeywords, now) : (this.prefs.tempMuteKeywords || []))
+          .filter((x) => String(x.kw || "").toLowerCase() !== targetKw);
+        ns.savePrefs({ tempMuteKeywords: next }).then((p) => {
+          this.prefs = p;
+          this.toast(`已解除临时屏蔽：${btn.dataset.kw}`, "info");
+          this.renderModal();
+          this.renderList(true);
+        });
+        return;
+      }
+
+      if (act === "center-tm-preset") {
+        const amtInp = this.modalHost.querySelector("#nsc-tm-amt");
+        const unitSel = this.modalHost.querySelector("#nsc-tm-unit");
+        if (amtInp) amtInp.value = btn.dataset.amt || "2";
+        if (unitSel) unitSel.value = btn.dataset.unit || "days";
+        return;
+      }
+
       if (act === "center-save-kw") {
         const muteKeywords = (this.modalHost.querySelector("#nsc-c-mute").value || "").trim();
         const muteMode = this.modalHost.querySelector("#nsc-c-mutemode").value;
@@ -5538,13 +5601,54 @@
         const tab = m.tab || "keywords";
         let body = "";
         if (tab === "keywords") {
+          const now = Date.now();
+          const activeTempMutes = ns.extras
+            ? ns.extras.pruneExpiredTempMutes(this.prefs.tempMuteKeywords, now)
+            : Array.isArray(this.prefs.tempMuteKeywords) ? this.prefs.tempMuteKeywords.filter((x) => Number(x.expiresAt || 0) > now) : [];
           body = `
             <div class="nsc-field">
-              <label>屏蔽关键词（逗号或换行分隔）</label>
-              <textarea id="nsc-c-mute" class="nsc-textarea" style="min-height:80px" placeholder="例如：推广, 抽奖, 水贴">${esc(this.prefs.muteKeywords || "")}</textarea>
+              <label>永久屏蔽关键词（逗号或换行分隔）</label>
+              <textarea id="nsc-c-mute" class="nsc-textarea" style="min-height:72px" placeholder="例如：推广, 抽奖, 水贴">${esc(this.prefs.muteKeywords || "")}</textarea>
             </div>
-            <div class="nsc-field">
-              <label>屏蔽方式</label>
+            <div class="nsc-temp-mute-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                <span style="font-size:12.5px;font-weight:600">⏱ 定时屏蔽关键词（到期自动解除）</span>
+                <div style="display:flex;gap:4px">
+                  <button type="button" class="nsc-ff-chip" data-modal-action="center-tm-preset" data-amt="6" data-unit="hours">6小时</button>
+                  <button type="button" class="nsc-ff-chip" data-modal-action="center-tm-preset" data-amt="1" data-unit="days">1天</button>
+                  <button type="button" class="nsc-ff-chip" data-modal-action="center-tm-preset" data-amt="2" data-unit="days">2天</button>
+                  <button type="button" class="nsc-ff-chip" data-modal-action="center-tm-preset" data-amt="7" data-unit="days">7天</button>
+                </div>
+              </div>
+              <div class="nsc-temp-mute-add">
+                <input id="nsc-tm-kw" class="nsc-input" style="flex:1;min-width:140px" placeholder="输入关键词（逗号分隔可批量添加）">
+                <input id="nsc-tm-amt" type="number" min="1" max="365" value="2" class="nsc-input" style="width:62px;text-align:center">
+                <select id="nsc-tm-unit" class="nsc-select" style="width:74px">
+                  <option value="days" selected>天</option>
+                  <option value="hours">小时</option>
+                </select>
+                <button type="button" class="nsc-btn primary sm" data-modal-action="center-add-tempmute">添加</button>
+              </div>
+              ${
+                activeTempMutes.length
+                  ? `<div class="nsc-temp-mute-list">${activeTempMutes
+                      .map((tm) => {
+                        const rem = ns.extras ? ns.extras.formatRemainingTime(tm.expiresAt, now) : "";
+                        const expStr = new Date(tm.expiresAt).toLocaleString("zh-CN");
+                        return `<div class="nsc-temp-mute-row" title="到期时间：${esc(expStr)}">
+                          <span class="nsc-temp-mute-left">
+                            <strong>${esc(tm.kw)}</strong>
+                            <span class="nsc-temp-mute-rem">${esc(rem)}</span>
+                          </span>
+                          <button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 7px;font-size:11px;color:var(--danger)" data-modal-action="center-del-tempmute" data-kw="${esc(tm.kw)}">解除</button>
+                        </div>`;
+                      })
+                      .join("")}</div>`
+                  : `<div class="nsc-field-hint" style="margin:6px 0 0">暂无生效中的定时屏蔽词（例如只想屏蔽某个热瓜 2 天，到期自动恢复显示）。</div>`
+              }
+            </div>
+            <div class="nsc-field" style="margin-top:10px">
+              <label>屏蔽方式（永久与定时共用）</label>
               <select id="nsc-c-mutemode" class="nsc-select">
                 <option value="fold" ${this.prefs.muteMode !== "hide" ? "selected" : ""}>折叠提示（可临时展开）</option>
                 <option value="hide" ${this.prefs.muteMode === "hide" ? "selected" : ""}>彻底隐藏</option>
@@ -5552,7 +5656,7 @@
             </div>
             <div class="nsc-field">
               <label>高亮关键词（逗号或换行分隔，琥珀色左边框）</label>
-              <textarea id="nsc-c-hl" class="nsc-textarea" style="min-height:70px" placeholder="例如：dmit, 瓦工, 免费">${esc(this.prefs.highlightKeywords || "")}</textarea>
+              <textarea id="nsc-c-hl" class="nsc-textarea" style="min-height:66px" placeholder="例如：dmit, 瓦工, 免费">${esc(this.prefs.highlightKeywords || "")}</textarea>
             </div>
             <div style="display:flex;justify-content:flex-end">
               <button type="button" class="nsc-btn primary" data-modal-action="center-save-kw">保存关键词规则</button>

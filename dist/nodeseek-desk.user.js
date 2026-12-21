@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         NodeSeek Desk
 // @namespace    https://github.com/fengbule/nodeseek-desk
-// @version      2.8.0
-// @description  NodeSeek Desk — 极简三栏工作台：去 AFF 推广链接净化、NS 热榜与交易抽奖速览、多页筛选排序、搜索个人/UID、应用内直发私信与完整对话、多图缩放灯箱、板块自定义排序、信任参考分、签名档开关、最近关闭恢复、出/收鸡模板、悬浮价值计算器、抽奖统计与跟踪、交易状态、投票卡片、NodeImage 自动传图与自动签到。
+// @version      2.9.0
+// @description  NodeSeek Desk — 极简三栏工作台：定时屏蔽关键词、去 AFF 推广链接净化、NS 热榜与交易抽奖速览、多页筛选排序、搜索个人/UID、应用内直发私信与完整对话、多图缩放灯箱、板块自定义排序、信任参考分、签名档开关、最近关闭恢复、出/收鸡模板、悬浮价值计算器、抽奖统计与跟踪、交易状态、投票卡片、NodeImage 自动传图与自动签到。
 // @author       fengbule
 // @license      MIT
 // @homepageURL  https://github.com/fengbule/nodeseek-desk
@@ -467,7 +467,7 @@
   const ns = (__nsc_scope = __nsc_scope || {});
 
   ns.BASE_URL = "https://www.nodeseek.com";
-  ns.APP_VERSION = "2.8.0";
+  ns.APP_VERSION = "2.9.0";
   ns.RSS_URL = "https://rss.nodeseek.com/";
   ns.NODEIMAGE_UPLOAD_URL = "https://api.nodeimage.com/api/upload";
   ns.NODEIMAGE_APIKEY_URL = "https://api.nodeimage.com/api/user/api-key";
@@ -559,6 +559,7 @@
     checkinLogs: [],
     nodeImageKey: "",
     muteKeywords: "",
+    tempMuteKeywords: [], // [{ kw, expiresAt, createdAt, label }]
     muteMode: "fold", // "fold" | "hide"
     highlightKeywords: "",
     blacklist: [], // [{ uid, name, time }]
@@ -4518,6 +4519,47 @@
     return next;
   }
 
+  // ===== 8. Temporary / Timed Keyword Mute =====
+  function pruneExpiredTempMutes(list, now = Date.now()) {
+    if (!Array.isArray(list)) return [];
+    return list.filter((it) => it && String(it.kw || "").trim() && Number(it.expiresAt || 0) > now);
+  }
+
+  function formatRemainingTime(expiresAt, now = Date.now()) {
+    const diff = Number(expiresAt || 0) - now;
+    if (diff <= 0) return "已过期";
+    const totalMin = Math.max(1, Math.ceil(diff / 60000));
+    const d = Math.floor(totalMin / 1440);
+    const h = Math.floor((totalMin % 1440) / 60);
+    const m = totalMin % 60;
+    if (d > 0) return `剩 ${d}天${h > 0 ? `${h}小时` : ""}`;
+    if (h > 0) return `剩 ${h}小时${m > 0 ? `${m}分` : ""}`;
+    return `剩 ${m}分钟`;
+  }
+
+  function matchTempMute(item, list, now = Date.now()) {
+    if (!Array.isArray(list) || !list.length) return null;
+    const hay = `${(item && item.title) || ""} ${(item && item.author) || ""}`.toLowerCase();
+    if (!hay.trim()) return null;
+    for (const entry of list) {
+      if (!entry) continue;
+      const kw = String(entry.kw || "").trim().toLowerCase();
+      const exp = Number(entry.expiresAt || 0);
+      if (kw && exp > now && hay.includes(kw)) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  function parseTempMuteDurationMs(amount, unit = "days") {
+    const n = Number(amount || 0);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    const clamped = Math.min(365, n);
+    if (unit === "hours") return Math.round(Math.min(720, clamped) * 3600000);
+    return Math.round(clamped * 86400000);
+  }
+
   ns.extras = {
     RECENTLY_CLOSED_KEY,
     RECENTLY_CLOSED_MAX,
@@ -4535,7 +4577,11 @@
     htmlToPlainText,
     cleanAffURL,
     getAffCleanedTotal,
-    addAffCleanedCount
+    addAffCleanedCount,
+    pruneExpiredTempMutes,
+    formatRemainingTime,
+    matchTempMute,
+    parseTempMuteDurationMs
   };
 })();
 
@@ -6727,6 +6773,56 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
   background: var(--bg-surface);
   margin-top: 10px;
 }
+/* Temporary timed keyword mute (v2.9.0) */
+.nsc-temp-mute-box {
+  margin-top: 10px;
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+.nsc-temp-mute-add {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 7px;
+}
+.nsc-temp-mute-add .nsc-input { height: 30px; font-size: 12px; }
+.nsc-temp-mute-add .nsc-select { height: 30px; font-size: 12px; }
+.nsc-temp-mute-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+}
+.nsc-temp-mute-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  font-size: 12px;
+}
+.nsc-temp-mute-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.nsc-temp-mute-rem {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--amber);
+  background: var(--amber-soft);
+  padding: 1px 6px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
 @media (max-width: 520px) {
   .nsc-lucky-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -7407,9 +7503,15 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
     }
 
     matchMuteKeyword(item) {
+      const hay = `${item.title || ""} ${item.author || ""}`.toLowerCase();
+      if (Array.isArray(this.prefs.tempMuteKeywords) && this.prefs.tempMuteKeywords.length && ns.extras && ns.extras.matchTempMute) {
+        const hitTemp = ns.extras.matchTempMute(item, this.prefs.tempMuteKeywords);
+        if (hitTemp) {
+          return `${hitTemp.kw} · ${ns.extras.formatRemainingTime(hitTemp.expiresAt)}`;
+        }
+      }
       const mutes = parseKeywords(this.prefs.muteKeywords);
       if (!mutes.length) return "";
-      const hay = `${item.title || ""} ${item.author || ""}`.toLowerCase();
       return mutes.find((kw) => hay.includes(kw)) || "";
     }
 
@@ -10262,6 +10364,63 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         return;
       }
 
+      if (act === "center-add-tempmute") {
+        const kwInp = this.modalHost.querySelector("#nsc-tm-kw");
+        const amtInp = this.modalHost.querySelector("#nsc-tm-amt");
+        const unitSel = this.modalHost.querySelector("#nsc-tm-unit");
+        const rawKw = (kwInp && kwInp.value.trim()) || "";
+        const kws = parseKeywords(rawKw);
+        if (!kws.length) {
+          this.toast("请输入要临时屏蔽的关键词", "info");
+          return;
+        }
+        const amt = Number((amtInp && amtInp.value) || 2);
+        const unit = (unitSel && unitSel.value) || "days";
+        const ms = ns.extras ? ns.extras.parseTempMuteDurationMs(amt, unit) : Math.max(1, amt) * 86400000;
+        if (ms <= 0) {
+          this.toast("请输入有效的屏蔽时长", "error");
+          return;
+        }
+        const now = Date.now();
+        const expiresAt = now + ms;
+        const label = `${amt}${unit === "hours" ? "小时" : "天"}`;
+        const cur = ns.extras ? ns.extras.pruneExpiredTempMutes(this.prefs.tempMuteKeywords, now) : (this.prefs.tempMuteKeywords || []).slice();
+        const kwSet = new Set(kws);
+        const next = cur.filter((x) => !kwSet.has(String(x.kw || "").toLowerCase()));
+        for (const kw of kws) {
+          next.unshift({ kw, expiresAt, createdAt: now, label });
+        }
+        ns.savePrefs({ tempMuteKeywords: next }).then((p) => {
+          this.prefs = p;
+          this.toast(`已定时屏蔽 ${kws.length} 个词（${label}后自动解除）`, "success");
+          this.renderModal();
+          this.renderList(true);
+        });
+        return;
+      }
+
+      if (act === "center-del-tempmute") {
+        const targetKw = String(btn.dataset.kw || "").toLowerCase();
+        const now = Date.now();
+        const next = (ns.extras ? ns.extras.pruneExpiredTempMutes(this.prefs.tempMuteKeywords, now) : (this.prefs.tempMuteKeywords || []))
+          .filter((x) => String(x.kw || "").toLowerCase() !== targetKw);
+        ns.savePrefs({ tempMuteKeywords: next }).then((p) => {
+          this.prefs = p;
+          this.toast(`已解除临时屏蔽：${btn.dataset.kw}`, "info");
+          this.renderModal();
+          this.renderList(true);
+        });
+        return;
+      }
+
+      if (act === "center-tm-preset") {
+        const amtInp = this.modalHost.querySelector("#nsc-tm-amt");
+        const unitSel = this.modalHost.querySelector("#nsc-tm-unit");
+        if (amtInp) amtInp.value = btn.dataset.amt || "2";
+        if (unitSel) unitSel.value = btn.dataset.unit || "days";
+        return;
+      }
+
       if (act === "center-save-kw") {
         const muteKeywords = (this.modalHost.querySelector("#nsc-c-mute").value || "").trim();
         const muteMode = this.modalHost.querySelector("#nsc-c-mutemode").value;
@@ -12523,13 +12682,54 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         const tab = m.tab || "keywords";
         let body = "";
         if (tab === "keywords") {
+          const now = Date.now();
+          const activeTempMutes = ns.extras
+            ? ns.extras.pruneExpiredTempMutes(this.prefs.tempMuteKeywords, now)
+            : Array.isArray(this.prefs.tempMuteKeywords) ? this.prefs.tempMuteKeywords.filter((x) => Number(x.expiresAt || 0) > now) : [];
           body = `
             <div class="nsc-field">
-              <label>屏蔽关键词（逗号或换行分隔）</label>
-              <textarea id="nsc-c-mute" class="nsc-textarea" style="min-height:80px" placeholder="例如：推广, 抽奖, 水贴">${esc(this.prefs.muteKeywords || "")}</textarea>
+              <label>永久屏蔽关键词（逗号或换行分隔）</label>
+              <textarea id="nsc-c-mute" class="nsc-textarea" style="min-height:72px" placeholder="例如：推广, 抽奖, 水贴">${esc(this.prefs.muteKeywords || "")}</textarea>
             </div>
-            <div class="nsc-field">
-              <label>屏蔽方式</label>
+            <div class="nsc-temp-mute-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                <span style="font-size:12.5px;font-weight:600">⏱ 定时屏蔽关键词（到期自动解除）</span>
+                <div style="display:flex;gap:4px">
+                  <button type="button" class="nsc-ff-chip" data-modal-action="center-tm-preset" data-amt="6" data-unit="hours">6小时</button>
+                  <button type="button" class="nsc-ff-chip" data-modal-action="center-tm-preset" data-amt="1" data-unit="days">1天</button>
+                  <button type="button" class="nsc-ff-chip" data-modal-action="center-tm-preset" data-amt="2" data-unit="days">2天</button>
+                  <button type="button" class="nsc-ff-chip" data-modal-action="center-tm-preset" data-amt="7" data-unit="days">7天</button>
+                </div>
+              </div>
+              <div class="nsc-temp-mute-add">
+                <input id="nsc-tm-kw" class="nsc-input" style="flex:1;min-width:140px" placeholder="输入关键词（逗号分隔可批量添加）">
+                <input id="nsc-tm-amt" type="number" min="1" max="365" value="2" class="nsc-input" style="width:62px;text-align:center">
+                <select id="nsc-tm-unit" class="nsc-select" style="width:74px">
+                  <option value="days" selected>天</option>
+                  <option value="hours">小时</option>
+                </select>
+                <button type="button" class="nsc-btn primary sm" data-modal-action="center-add-tempmute">添加</button>
+              </div>
+              ${
+                activeTempMutes.length
+                  ? `<div class="nsc-temp-mute-list">${activeTempMutes
+                      .map((tm) => {
+                        const rem = ns.extras ? ns.extras.formatRemainingTime(tm.expiresAt, now) : "";
+                        const expStr = new Date(tm.expiresAt).toLocaleString("zh-CN");
+                        return `<div class="nsc-temp-mute-row" title="到期时间：${esc(expStr)}">
+                          <span class="nsc-temp-mute-left">
+                            <strong>${esc(tm.kw)}</strong>
+                            <span class="nsc-temp-mute-rem">${esc(rem)}</span>
+                          </span>
+                          <button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 7px;font-size:11px;color:var(--danger)" data-modal-action="center-del-tempmute" data-kw="${esc(tm.kw)}">解除</button>
+                        </div>`;
+                      })
+                      .join("")}</div>`
+                  : `<div class="nsc-field-hint" style="margin:6px 0 0">暂无生效中的定时屏蔽词（例如只想屏蔽某个热瓜 2 天，到期自动恢复显示）。</div>`
+              }
+            </div>
+            <div class="nsc-field" style="margin-top:10px">
+              <label>屏蔽方式（永久与定时共用）</label>
               <select id="nsc-c-mutemode" class="nsc-select">
                 <option value="fold" ${this.prefs.muteMode !== "hide" ? "selected" : ""}>折叠提示（可临时展开）</option>
                 <option value="hide" ${this.prefs.muteMode === "hide" ? "selected" : ""}>彻底隐藏</option>
@@ -12537,7 +12737,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
             </div>
             <div class="nsc-field">
               <label>高亮关键词（逗号或换行分隔，琥珀色左边框）</label>
-              <textarea id="nsc-c-hl" class="nsc-textarea" style="min-height:70px" placeholder="例如：dmit, 瓦工, 免费">${esc(this.prefs.highlightKeywords || "")}</textarea>
+              <textarea id="nsc-c-hl" class="nsc-textarea" style="min-height:66px" placeholder="例如：dmit, 瓦工, 免费">${esc(this.prefs.highlightKeywords || "")}</textarea>
             </div>
             <div style="display:flex;justify-content:flex-end">
               <button type="button" class="nsc-btn primary" data-modal-action="center-save-kw">保存关键词规则</button>
