@@ -889,8 +889,65 @@
     return getLuckyRecords().filter((r) => {
       const due = r.time > 0 && now >= r.time;
       if (r.role === "host") return due && !r.announced;
-      return due && !r.viewed;
+      return due && !r.viewed && !r.result;
     }).length;
+  }
+
+  function setLuckyResult(postId, role, patch = {}) {
+    const pid = Number(postId);
+    if (!pid) return;
+    const list = getLuckyRecords();
+    const idx = list.findIndex((r) => Number(r.postId) === pid && (!role || r.role === role));
+    if (idx < 0) return;
+    list[idx] = Object.assign({}, list[idx], patch);
+    if (patch.result) list[idx].viewed = true;
+    writeLS(STORAGE_KEYS.luckyRecords, list);
+  }
+
+  function clearFinishedLucky(role = "") {
+    const now = Date.now();
+    const list = getLuckyRecords().filter((r) => {
+      if (role && r.role !== role) return true;
+      const isHostDone = r.role === "host" && Boolean(r.announced);
+      const isPartDone = r.role !== "host" && (r.result === "lost" || r.result === "won" || (r.time > 0 && now > r.time + 7 * 86400000 && r.viewed));
+      return !(isHostDone || isPartDone);
+    });
+    writeLS(STORAGE_KEYS.luckyRecords, list);
+  }
+
+  function getLuckyStats(records = null, now = Date.now()) {
+    const list = Array.isArray(records) ? records : getLuckyRecords();
+    let hostTotal = 0, partTotal = 0, upcoming = 0, pendingAction = 0, won = 0, lost = 0, announced = 0;
+    for (const r of list) {
+      const due = r.time > 0 && now >= r.time;
+      if (r.role === "host") {
+        hostTotal += 1;
+        if (r.announced) announced += 1;
+        else if (due) pendingAction += 1;
+        else upcoming += 1;
+      } else {
+        partTotal += 1;
+        if (r.result === "won") won += 1;
+        else if (r.result === "lost") lost += 1;
+        else if (due) pendingAction += 1;
+        else upcoming += 1;
+      }
+    }
+    const decided = won + lost;
+    const winRate = decided > 0 ? Math.round((won / decided) * 100) : null;
+    return { total: list.length, hostTotal, partTotal, upcoming, pendingAction, won, lost, announced, decided, winRate };
+  }
+
+  function formatLuckyCountdown(timeMs, now = Date.now()) {
+    const t = Number(timeMs || 0);
+    if (!t) return "时间未设";
+    const diff = t - now;
+    const abs = Math.abs(diff);
+    const d = Math.floor(abs / 86400000);
+    const h = Math.floor((abs % 86400000) / 3600000);
+    const m = Math.max(1, Math.floor((abs % 3600000) / 60000));
+    const span = d > 0 ? `${d}天${h}小时` : h > 0 ? `${h}小时${m}分` : `${m}分钟`;
+    return diff > 0 ? `还剩 ${span}` : `已开奖 ${span}前`;
   }
 
   // My Replies tracker
@@ -982,6 +1039,10 @@
     removeLuckyRecord,
     markLuckyViewed,
     getLuckyBadgeCount,
+    setLuckyResult,
+    clearFinishedLucky,
+    getLuckyStats,
+    formatLuckyCountdown,
     recordMyReply,
     hasRepliedPost,
     getMyReplyFloors,

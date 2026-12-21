@@ -243,7 +243,6 @@
         feedDays: 0,
         feedMultiLoading: false,
 
-        inlinePreviews: {}, // { [postId]: { open, loading, opText, replies, error } }
         dmReplyDraft: "",
         dmSending: false,
 
@@ -2300,7 +2299,6 @@
 
       const btn = e.target.closest("[data-action]");
       if (!btn) return;
-      if (e.target.closest("[data-preview-stop]") && btn.classList.contains("nsc-thread-item")) return;
       const action = btn.dataset.action;
 
       switch (action) {
@@ -2622,13 +2620,16 @@
         case "feed-multi-fetch":
           this.handleMultiFetchFeed(Number(btn.dataset.count || 3));
           break;
-        case "toggle-inline-preview":
-          e.stopPropagation();
-          this.toggleInlinePreview(Number(btn.dataset.id || 0));
-          break;
         case "open-discover-hub":
           this.openDiscoverHub(btn.dataset.tab || "hot");
           break;
+        case "open-dm-with-user": {
+          e.stopPropagation();
+          const uid = Number(btn.dataset.uid || 0);
+          const name = btn.dataset.name || "";
+          if (uid > 0) this.openDMWithUser(uid, name);
+          break;
+        }
         case "dm-send-reply":
           this.handleSendDMReply();
           break;
@@ -2978,6 +2979,11 @@
         const uid = Number(btn.dataset.uid || 0);
         this.closePopover();
         window.open(`${ns.BASE_URL}${uid ? `/space/${uid}` : "/credit"}`, "_blank", "noopener");
+      } else if (act === "open-dm-with-user") {
+        const uid = Number(btn.dataset.uid || 0);
+        const name = btn.dataset.name || "";
+        this.closePopover();
+        if (uid > 0) this.openDMWithUser(uid, name);
       } else if (act === "go-login") {
         this.closePopover();
         this.onSwitchOriginal("/signIn.html");
@@ -4086,15 +4092,12 @@
       const isHL = this.isHighlighted(it);
       const snips = snippetMap || this.state.colSnippets;
       const snippet = colQ && snips ? snips[it.id] || "" : "";
-      const prev = this.state.inlinePreviews && this.state.inlinePreviews[it.id];
-      const hasOpenPreview = Boolean(prev && prev.open);
       const cls = [
         "nsc-thread-item",
         active ? "active" : "",
         isVisited ? "is-visited" : "",
         isLocked ? "is-locked" : "",
-        isHL ? "is-highlighted" : "",
-        hasOpenPreview ? "has-preview" : ""
+        isHL ? "is-highlighted" : ""
       ]
         .filter(Boolean)
         .join(" ");
@@ -4113,7 +4116,6 @@
             ${friend ? `<span class="nsc-friend-badge">${I.star(9)}${esc(friend.note)}</span>` : ""}
           </span>
           <span class="nsc-meta-right">
-            <button type="button" class="nsc-inline-preview-btn ${hasOpenPreview ? "active" : ""}" data-action="toggle-inline-preview" data-id="${it.id}" title="${hasOpenPreview ? "收起预览" : "原地预览正文与前2条回复"}">${hasOpenPreview ? "收起" : "预览"}</button>
             ${
               it.source !== "local" && it.source !== "rss"
                 ? `<span class="nsc-stat" title="${Number(it.views || 0)} 次浏览">${I.eye(11)}${fmtCount(it.views)}</span><span class="nsc-stat" title="${Number(it.replies || 0)} 条评论">${I.message(11)}${fmtCount(it.replies)}</span>`
@@ -4124,7 +4126,6 @@
             ${it.timeText ? `<span>${esc(it.timeText)}</span>` : ""}
           </span>
         </div>
-        ${hasOpenPreview ? this.buildInlinePreviewHTML(it.id, prev) : ""}
       </div>`;
     }
 
@@ -4464,6 +4465,7 @@
                 ${
                   !isSelf
                     ? `<div class="nsc-profile-actions">
+                        <button type="button" class="nsc-btn primary sm" data-action="open-dm-with-user" data-uid="${pr.uid}" data-name="${esc(name)}" title="直接给 ${esc(name)} 发私信">${I.message(12)}<span>私信</span></button>
                         <button type="button" class="nsc-btn sm" data-action="open-tip-transfer" data-uid="${pr.uid}" title="前往原站打赏鸡腿或转账">🍗 打赏</button>
                         <button type="button" class="nsc-btn sm ${friend ? "active" : ""}" data-action="profile-open-note">${I.star(12)}<span>${friend ? "改备注" : "关注"}</span></button>
                         <button type="button" class="nsc-btn sm ${isBlocked ? "danger" : ""}" data-action="profile-toggle-block">${I.ban(12)}<span>${isBlocked ? "取消拉黑" : "拉黑"}</span></button>
@@ -5061,6 +5063,9 @@
               }
             </div>
             ${info && info.bio ? `<div style="font-size:12px;color:var(--fg-secondary);padding:0 2px 8px;word-break:break-word">${esc(info.bio)}</div>` : ""}
+            ${p.uid && (!this.state.user.signedIn || Number(this.state.user.uid) !== Number(p.uid)) ? `<div class="nsc-pop-dm-row">
+              <button type="button" class="nsc-pop-dm-btn" data-pop-action="open-dm-with-user" data-uid="${p.uid}" data-name="${esc(name)}" title="直接给 ${esc(name)} 发私信">${I.message(14)}<span>给 TA 发私信</span></button>
+            </div>` : ""}
             <div class="nsc-pop-menu">
               ${p.uid ? `<button type="button" class="nsc-pop-item" data-pop-action="user-profile" data-uid="${p.uid}" data-name="${esc(name)}"><span class="left">${I.user(14)}<span>查看完整主页 & 主题</span></span></button>` : ""}
               ${p.uid ? `<button type="button" class="nsc-pop-item" data-pop-action="user-comments" data-uid="${p.uid}" data-name="${esc(name)}"><span class="left">${I.message(14)}<span>查看 TA 的全部评论</span></span></button>` : ""}
@@ -5817,57 +5822,42 @@
       }
     }
 
-    buildInlinePreviewHTML(postId, prev) {
-      if (!prev || prev.loading) {
-        return `<div class="nsc-inline-preview-box">正在读取预览...</div>`;
+    async openDMWithUser(uid, name = "") {
+      const peerUID = Number(uid || 0);
+      if (!peerUID) return;
+      this.closePopover();
+      const cached = ns.api.getDMThread ? ns.api.getDMThread(peerUID) : [];
+      const latest = cached.length ? cached[cached.length - 1] : null;
+      this.state.rightMode = "dm";
+      this.state.activeDM = latest || {
+        actor: name || `UID ${peerUID}`,
+        peerUID,
+        isSystem: false,
+        contentHTML: "",
+        excerpt: "",
+        createdAt: ""
+      };
+      this.state.dmReplyDraft = "";
+      this.state.mobileDetail = true;
+      this.renderDetail(false);
+      // Focus DM reply box for instant typing
+      setTimeout(() => {
+        const ta = this.rootEl.querySelector("#nsc-dm-reply-input");
+        if (ta) ta.focus();
+      }, 40);
+      // opportunistically load recent DM history if not cached yet
+      if (!cached.length && this.state.user && this.state.user.signedIn) {
+        try {
+          await ns.api.fetchNotifications("message", this.state.user.uid);
+          if (this.state.rightMode === "dm" && this.state.activeDM && Number(this.state.activeDM.peerUID) === peerUID) {
+            const refreshed = ns.api.getDMThread ? ns.api.getDMThread(peerUID) : [];
+            if (refreshed.length) {
+              this.state.activeDM = refreshed[refreshed.length - 1];
+              this.renderDetail(true);
+            }
+          }
+        } catch (_) {}
       }
-      if (prev.error) {
-        return `<div class="nsc-inline-preview-box" style="color:var(--danger)">${esc(prev.error)}</div>`;
-      }
-      const repliesHTML = Array.isArray(prev.replies) && prev.replies.length
-        ? `<div class="nsc-inline-preview-replies">${prev.replies.map((r) => `<div class="nsc-inline-preview-reply"><strong>#${r.floor} ${esc(r.author)}:</strong>${esc(r.text)}</div>`).join("")}</div>`
-        : "";
-      return `<div class="nsc-inline-preview-box" data-preview-stop="1">
-        <div class="nsc-inline-preview-op">${esc(prev.opText || "（暂无正文摘要）")}</div>
-        ${repliesHTML}
-        <div class="nsc-inline-preview-foot">
-          <button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 8px;font-size:11px" data-action="toggle-inline-preview" data-id="${postId}">收起</button>
-          <button type="button" class="nsc-btn primary sm" style="height:22px;padding:0 8px;font-size:11px" data-action="open-post" data-id="${postId}" data-page="1">打开全文</button>
-        </div>
-      </div>`;
-    }
-
-    async toggleInlinePreview(postId) {
-      const pid = Number(postId || 0);
-      if (!pid) return;
-      this.state.inlinePreviews = this.state.inlinePreviews || {};
-      const cur = this.state.inlinePreviews[pid];
-      if (cur && cur.open) {
-        cur.open = false;
-        this.renderList(true);
-        return;
-      }
-      if (cur && cur.loaded) {
-        cur.open = true;
-        this.renderList(true);
-        return;
-      }
-      this.state.inlinePreviews[pid] = { open: true, loading: true, loaded: false, opText: "", replies: [], error: "" };
-      this.renderList(true);
-      try {
-        const post = await ns.api.fetchPost(pid, 1, false);
-        const toText = ns.extras ? ns.extras.htmlToPlainText : (h) => String(h || "").replace(/<[^>]+>/g, " ").trim().slice(0, 200);
-        const opText = toText(post.contentHTML || "", 240);
-        const replies = (post.comments || []).slice(0, 2).map((c) => ({
-          floor: c.floor,
-          author: c.author || "坛友",
-          text: toText(c.contentHTML || "", 90)
-        }));
-        this.state.inlinePreviews[pid] = { open: true, loading: false, loaded: true, opText, replies, error: "" };
-      } catch (err) {
-        this.state.inlinePreviews[pid] = { open: true, loading: false, loaded: false, opText: "", replies: [], error: err.message || "预览失败" };
-      }
-      this.renderList(true);
     }
 
     openDiscoverHub(tab = "hot") {
@@ -6658,7 +6648,48 @@
 
       // Lucky tracker actions
       if (m && m.type === "lucky-tracker") {
-        if (act === "lucky-tab") { m.tab = btn.dataset.tab || "host"; this.renderModal(); return true; }
+        if (act === "lucky-tab") { m.tab = btn.dataset.tab || "host"; m.filter = "all"; this.renderModal(); return true; }
+        if (act === "lucky-filter") { m.filter = btn.dataset.filter || "all"; this.renderModal(); return true; }
+        if (act === "lucky-open-hub") { this.openDiscoverHub("lucky"); return true; }
+        if (act === "lucky-set-result") {
+          const pid = Number(btn.dataset.postId || 0);
+          const role = btn.dataset.role || "participant";
+          const resVal = btn.dataset.result || "";
+          if (pid) {
+            if (role === "host") {
+              tt.setLuckyResult(pid, role, { announced: resVal === "announced", viewed: true });
+              this.toast(resVal === "announced" ? "已标记为已公布" : "已恢复为待公布", "success");
+            } else {
+              tt.setLuckyResult(pid, role, { result: resVal });
+              this.toast(resVal === "won" ? "恭喜！已记录中奖 🎉" : resVal === "lost" ? "已标记未中奖，下次好运" : "已清除结果标记", "success");
+            }
+            this.renderModal();
+            this.renderSidebar();
+          }
+          return true;
+        }
+        if (act === "lucky-edit-note") {
+          const pid = Number(btn.dataset.postId || 0);
+          const role = btn.dataset.role || "participant";
+          const rec = tt.getLuckyRecords().find((r) => Number(r.postId) === pid && r.role === role);
+          const curNote = (rec && rec.note) || "";
+          const nextNote = typeof window !== "undefined" && typeof window.prompt === "function"
+            ? window.prompt("填写奖品或备注（留空清除）", curNote)
+            : null;
+          if (nextNote !== null) {
+            tt.setLuckyResult(pid, role, { note: String(nextNote).trim().slice(0, 60) });
+            this.renderModal();
+          }
+          return true;
+        }
+        if (act === "lucky-clear-finished") {
+          const role = m.tab === "host" ? "host" : "participant";
+          tt.clearFinishedLucky(role);
+          this.toast("已清理当前分组已结束的记录", "info");
+          this.renderModal();
+          this.renderSidebar();
+          return true;
+        }
         if (act === "lucky-import-current") {
           const p = this.state.rightMode === "post" ? this.state.post : null;
           const draw = p ? tt.parseLuckyLinkFromText(p.opMarkdown || p.contentHTML || "") : null;
@@ -7034,55 +7065,107 @@
 
       if (m.type === "lucky-tracker") {
         const tab = m.tab || "host";
-        const all = tt.getLuckyRecords();
-        const rows = all.filter((r) => (tab === "host" ? r.role === "host" : r.role !== "host"));
+        const filter = m.filter || "all";
         const now = Date.now();
+        const all = tt.getLuckyRecords();
+        const stats = tt.getLuckyStats(all, now);
+        const roleRows = all.filter((r) => (tab === "host" ? r.role === "host" : r.role !== "host"));
+        const rows = roleRows.filter((r) => {
+          if (filter === "all") return true;
+          const due = r.time > 0 && now >= r.time;
+          if (filter === "upcoming") return !due && !r.announced && !r.result;
+          if (filter === "pending") return due && (r.role === "host" ? !r.announced : !r.result);
+          if (filter === "won") return r.result === "won";
+          if (filter === "lost") return r.result === "lost";
+          if (filter === "announced") return Boolean(r.announced);
+          return true;
+        });
         const curPost = this.state.rightMode === "post" ? this.state.post : null;
         const curHasLucky = Boolean(curPost && tt.parseLuckyLinkFromText(curPost.opMarkdown || curPost.contentHTML || ""));
+        const filterChips = tab === "host"
+          ? [
+              ["all", "全部"],
+              ["upcoming", "未开奖"],
+              ["pending", "待公布"],
+              ["announced", "已公布"]
+            ]
+          : [
+              ["all", "全部"],
+              ["upcoming", "未开奖"],
+              ["pending", "待查看"],
+              ["won", "已中奖"],
+              ["lost", "未中奖"]
+            ];
         const listHTML = rows.length
           ? rows.map((r) => {
               const due = r.time > 0 && now >= r.time;
-              const status = r.announced ? "已公布" : due ? (r.role === "host" ? "待公布" : "已开奖") : "未开奖";
+              let status = "未开奖";
+              let cardCls = "";
+              if (r.role === "host") {
+                status = r.announced ? "已公布" : due ? "待公布" : "未开奖";
+                if (due && !r.announced) cardCls = "is-due";
+              } else {
+                if (r.result === "won") { status = "🎉 已中奖"; cardCls = "is-won"; }
+                else if (r.result === "lost") { status = "未中奖"; cardCls = "is-lost"; }
+                else if (due) { status = "已开奖"; cardCls = "is-due"; }
+              }
+              const countdown = tt.formatLuckyCountdown(r.time, now);
               const url = tt.buildLuckyLink(r, r.postId);
-              return `<div class="nsc-lucky-card ${due && !r.announced ? "is-due" : ""}">
+              const resultBtns = r.role === "host"
+                ? `<button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px" data-modal-action="lucky-set-result" data-post-id="${r.postId}" data-role="${r.role}" data-result="${r.announced ? "pending" : "announced"}">${r.announced ? "取消已公布" : "标已公布"}</button>`
+                : `<button type="button" class="nsc-btn ${r.result === "won" ? "active" : "ghost"} sm" style="height:22px;padding:0 6px;font-size:11px;color:${r.result === "won" ? "var(--accent)" : ""}" data-modal-action="lucky-set-result" data-post-id="${r.postId}" data-role="${r.role}" data-result="${r.result === "won" ? "" : "won"}">中奖</button>
+                   <button type="button" class="nsc-btn ${r.result === "lost" ? "active" : "ghost"} sm" style="height:22px;padding:0 6px;font-size:11px" data-modal-action="lucky-set-result" data-post-id="${r.postId}" data-role="${r.role}" data-result="${r.result === "lost" ? "" : "lost"}">未中</button>`;
+              return `<div class="nsc-lucky-card ${cardCls}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-                  <button type="button" class="nsc-list-author-btn" style="font-size:13px;font-weight:600;text-align:left" data-modal-action="lucky-open-post" data-post-id="${r.postId}">${esc(r.title || `抽奖帖 #${r.postId}`)}</button>
-                  <span class="nsc-replied-pill">${status}</span>
+                  <button type="button" class="nsc-list-author-btn" style="font-size:13px;font-weight:600;text-align:left;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" data-modal-action="lucky-open-post" data-post-id="${r.postId}">${esc(r.title || `抽奖帖 #${r.postId}`)}</button>
+                  <span class="nsc-replied-pill" style="flex-shrink:0">${status}</span>
                 </div>
-                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;color:var(--fg-muted)">
-                  <span>#${r.postId} · ${r.count} 名 · ${r.time ? new Date(r.time).toLocaleString("zh-CN") : "时间未知"}</span>
-                  <div style="display:flex;gap:6px">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--fg-muted)">
+                  <span>#${r.postId} · ${r.count} 名 · ${esc(countdown)}${r.note ? ` · <span class="nsc-lucky-note">${esc(r.note)}</span>` : ""}</span>
+                  <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap">
+                    ${resultBtns}
+                    <button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px" data-modal-action="lucky-edit-note" data-post-id="${r.postId}" data-role="${r.role}" title="记录奖品或备注">备注</button>
                     <a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px">开奖页</a>
                     <button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px;color:var(--danger)" data-modal-action="lucky-del" data-post-id="${r.postId}" data-role="${r.role}" title="从跟踪列表删除（不会删除原帖）">删除</button>
                   </div>
                 </div>
               </div>`;
             }).join("")
-          : `<div class="nsc-empty" style="height:120px"><p style="margin:0;font-size:12.5px">${tab === "host" ? "暂无我发起的抽奖记录" : "暂无参与的抽奖记录"}</p></div>`;
+          : `<div class="nsc-empty" style="height:110px"><p style="margin:0;font-size:12.5px">${filter !== "all" ? "当前筛选下暂无记录" : tab === "host" ? "暂无我发起的抽奖记录" : "暂无参与的抽奖记录"}</p></div>`;
         this.modalHost.innerHTML = `
           <div class="nsc-backdrop">
-            <div class="nsc-modal" style="max-width:560px">
+            <div class="nsc-modal" style="max-width:600px">
               <div class="nsc-modal-head">
-                <span>🎁 抽奖跟踪</span>
-                <button type="button" class="nsc-btn ghost icon-only" data-modal-action="close">${I.close(15)}</button>
+                <span>🎁 抽奖统计与跟踪</span>
+                <div style="display:flex;align-items:center;gap:6px">
+                  <button type="button" class="nsc-btn sm" data-modal-action="lucky-open-hub">最新抽奖速览</button>
+                  <button type="button" class="nsc-btn ghost icon-only" data-modal-action="close">${I.close(15)}</button>
+                </div>
               </div>
               <div class="nsc-center-tabs">
-                <button type="button" class="nsc-center-tab ${tab === "host" ? "active" : ""}" data-modal-action="lucky-tab" data-tab="host">我发起的抽奖</button>
-                <button type="button" class="nsc-center-tab ${tab === "participant" ? "active" : ""}" data-modal-action="lucky-tab" data-tab="participant">我参与的抽奖</button>
+                <button type="button" class="nsc-center-tab ${tab === "host" ? "active" : ""}" data-modal-action="lucky-tab" data-tab="host">我发起的 (${stats.hostTotal})</button>
+                <button type="button" class="nsc-center-tab ${tab === "participant" ? "active" : ""}" data-modal-action="lucky-tab" data-tab="participant">我参与的 (${stats.partTotal})</button>
               </div>
-              <div class="nsc-modal-body nsc-scroll" style="max-height:62vh">
-                <div class="nsc-lucky-help">
-                  <strong>使用说明：</strong><br>
-                  · <b>我发起的抽奖</b>：发帖时用「🎁 抽奖」生成开奖模板，发布后会自动加入这里；到点后帖子 #0 楼旁会出现「公布中奖」按钮。<br>
-                  · <b>我参与的抽奖</b>：在含 <code>/lucky?...</code> 开奖链接的帖子里回复（或打开你已回复过的抽奖帖），会自动记录到这里方便开奖提醒。<br>
-                  · <b>老帖子补录</b>：也可以在下方粘贴官方 <code>/lucky?post=...</code> 链接或帖子 ID 手动添加（记录仅保存在本机浏览器）。
+              <div class="nsc-modal-body nsc-scroll" style="max-height:66vh">
+                <div class="nsc-lucky-stats">
+                  <div class="nsc-lucky-stat"><div class="val">${stats.total}</div><div class="lbl">总记录</div></div>
+                  <div class="nsc-lucky-stat"><div class="val">${stats.upcoming}</div><div class="lbl">未开奖</div></div>
+                  <div class="nsc-lucky-stat"><div class="val ${stats.pendingAction > 0 ? "amber" : ""}">${stats.pendingAction}</div><div class="lbl">待处理</div></div>
+                  <div class="nsc-lucky-stat"><div class="val ${stats.won > 0 ? "accent" : ""}">${stats.won}${stats.winRate !== null ? ` (${stats.winRate}%)` : ""}</div><div class="lbl">已中奖${stats.winRate !== null ? "·胜率" : ""}</div></div>
                 </div>
                 <div class="nsc-lucky-import-row">
                   <input id="nsc-lk-import-inp" class="nsc-input" placeholder="粘贴 /lucky?post=... 开奖链接或帖子 ID">
                   <button type="button" class="nsc-btn sm" data-modal-action="lucky-import-manual">添加跟踪</button>
                   ${curHasLucky ? `<button type="button" class="nsc-btn primary sm" data-modal-action="lucky-import-current">导入当前帖</button>` : ""}
                 </div>
+                <div class="nsc-lucky-filters">
+                  ${filterChips.map(([k, lbl]) => `<button type="button" class="nsc-ff-chip ${filter === k ? "active" : ""}" data-modal-action="lucky-filter" data-filter="${k}">${lbl}</button>`).join("")}
+                  ${roleRows.length ? `<button type="button" class="nsc-ff-chip" data-modal-action="lucky-clear-finished" style="margin-left:auto" title="清理已结束或已标记结果的记录，保留未开奖">清理已结束</button>` : ""}
+                </div>
                 ${listHTML}
+                <div class="nsc-lucky-help" style="margin-top:10px;margin-bottom:0">
+                  <strong>小贴士：</strong>发帖时用「🎁 抽奖」生成的帖子与回复过的 <code>/lucky?...</code> 抽奖帖会自动加入统计；开奖后可点「中奖 / 未中」记录结果以自动计算中奖率，也可以点「备注」记下奖品。
+                </div>
               </div>
             </div>
           </div>`;
