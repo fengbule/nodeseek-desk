@@ -571,11 +571,155 @@
   }
 
   const rssCache = { at: 0, data: null };
+  const voteCache = new Map();
+
+  async function computeDynamicSign(method, urlStr, bodyStr = "") {
+    try {
+      if (!globalThis.crypto || !crypto.subtle || typeof TextEncoder === "undefined") return "";
+      const payload = `${String(method || "GET").toUpperCase()}\n\n${urlStr}\n\n${(globalThis.navigator && navigator.userAgent) || ""}\n\n${bodyStr || ""}`;
+      const buf = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(payload));
+      return Array.from(new Uint8Array(buf))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function normalizeVoteInfo(voteId, raw) {
+    const src = (raw && (raw.data || raw.vote || raw.info)) || raw || {};
+    const rawItems = Array.isArray(src.items)
+      ? src.items
+      : Array.isArray(src.options)
+      ? src.options
+      : Array.isArray(src.choices)
+      ? src.choices
+      : [];
+    const items = rawItems.map((it, idx) => {
+      const rawCount = it.count ?? it.votes ?? it.vote_count ?? it.voteCount;
+      const count = rawCount === null || rawCount === undefined || rawCount === "" ? -1 : Number(rawCount);
+      return {
+        id: Number(it.id ?? it.item_id ?? it.itemId ?? it.option_id ?? it.optionId ?? idx + 1),
+        text: String(it.text ?? it.title ?? it.content ?? it.label ?? it.name ?? `选项 ${idx + 1}`).trim(),
+        count: Number.isFinite(count) ? count : -1,
+        voted: Boolean(it.voted || it.isVoted || it.is_voted || it.selected || it.my_vote)
+      };
+    });
+    const maxChoicesRaw = Number(src.max_choices ?? src.maxChoices ?? 0);
+    const multiple = Boolean(src.multiple || src.isMultiple || src.is_multiple || src.multi || maxChoicesRaw > 1);
+    const locked = Boolean(
+      src.locked || src.isLocked || src.is_locked || src.closed || src.ended || src.status === "locked" || src.status === "closed"
+    );
+    const hasVoted = Boolean(src.hasVoted || src.has_voted || src.voted || items.some((it) => it.voted));
+    const hasCounts = items.some((it) => it.count >= 0);
+    const totalFromItems = hasCounts ? items.reduce((s, it) => s + Math.max(0, it.count), 0) : -1;
+    const rawTotal = src.totalVotes ?? src.total_votes ?? src.total;
+    const totalVotes =
+      rawTotal !== null && rawTotal !== undefined && rawTotal !== "" && Number.isFinite(Number(rawTotal))
+        ? Number(rawTotal)
+        : totalFromItems;
+    const voterCount = Number(src.voterCount ?? src.voter_count ?? src.voters_count ?? src.participants ?? 0) || 0;
+    const rawPublic = src.isPublic ?? src.is_public ?? src.public;
+    return {
+      id: Number(src.id ?? src.voteId ?? src.vote_id ?? voteId),
+      title: String(src.title ?? src.topic ?? src.question ?? src.name ?? `投票 #${voteId}`).trim(),
+      items,
+      multiple,
+      maxChoices: maxChoicesRaw > 0 ? maxChoicesRaw : multiple ? items.length || 1 : 1,
+      isPublic: rawPublic === undefined ? null : Boolean(rawPublic),
+      locked,
+      hasVoted,
+      showResults: Boolean(hasVoted || locked || hasCounts),
+      totalVotes,
+      voterCount,
+      deadline: String(src.expired_at || src.expiredAt || src.end_time || src.endTime || src.deadline || "").trim()
+    };
+  }
+
+  async function signedVoteFetch(method, path, bodyObj = null) {
+    const fullUrl = `${ns.BASE_URL}${path}`;
+    const bodyStr = bodyObj !== null ? JSON.stringify(bodyObj) : "";
+    const runOnce = async (signTarget) => {
+      const headers = {
+        Accept: "application/json, text/plain, */*",
+        "X-Requested-With": "XMLHttpRequest"
+      };
+      if (bodyObj !== null) headers["Content-Type"] = "application/json";
+      const sign = await computeDynamicSign(method, signTarget, bodyStr);
+      if (sign) headers["x-dynamic-sign"] = sign;
+      const resp = await fetch(fullUrl, {
+        method,
+        credentials: "same-origin",
+        headers,
+        body: bodyObj !== null ? bodyStr : undefined
+      });
+      const text = await resp.text();
+      let json = {};
+      try {
+        json = JSON.parse(text);
+      } catch (_) {
+        const err = new Error(isChallengeHTML(resp.status, text) ? "触发 Cloudflare 验证，请在原站完成投票" : `投票接口返回非 JSON (HTTP ${resp.status})`);
+        err.status = resp.status;
+        throw err;
+      }
+      return { resp, json };
+    };
+
+    let { resp, json } = await runOnce(fullUrl);
+    const errMsg = String((json && json.message) || "");
+    if (!resp.ok && (resp.status === 400 || resp.status === 403) && /sign/i.test(errMsg)) {
+      ({ resp, json } = await runOnce(path));
+    }
+    if (!resp.ok) {
+      const err = new Error((json && json.message) || `投票请求失败 (HTTP ${resp.status})`);
+      err.status = resp.status;
+      throw err;
+    }
+    if (json && json.success === false) {
+      throw new Error(json.message || "投票操作失败");
+    }
+    return json;
+  }
 
   ns.api = {
     extractUserFromDoc,
     parseFeedDocument,
     parsePostDocument,
+    normalizeVoteInfo,
+
+    invalidateVote(voteId) {
+      if (voteId === undefined || voteId === null) voteCache.clear();
+      else voteCache.delete(Number(voteId));
+    },
+
+    async fetchVoteInfo(voteId, force = false) {
+      const id = Number(voteId || 0);
+      if (!id) throw new Error("无效的投票 ID");
+      const cached = voteCache.get(id);
+      if (!force && cached && Date.now() - cached.at < 20000) return cached.data;
+      const raw = await signedVoteFetch("GET", `/api/vote/info/${id}`, null);
+      const data = normalizeVoteInfo(id, raw);
+      if (voteCache.size > 40) {
+        const firstKey = voteCache.keys().next().value;
+        voteCache.delete(firstKey);
+      }
+      voteCache.set(id, { at: Date.now(), data });
+      return data;
+    },
+
+    async submitVote(voteId, itemIds) {
+      const id = Number(voteId || 0);
+      const ids = (Array.isArray(itemIds) ? itemIds : [itemIds]).map(Number).filter((n) => n > 0);
+      if (!id || !ids.length) throw new Error("请先选择投票选项");
+      const raw = await signedVoteFetch("POST", "/api/vote/voteforitem", { ids });
+      voteCache.delete(id);
+      try {
+        return await this.fetchVoteInfo(id, true);
+      } catch (_) {
+        const fallback = normalizeVoteInfo(id, raw);
+        return fallback.items.length ? fallback : null;
+      }
+    },
 
     async fetchRSS() {
       if (rssCache.data && Date.now() - rssCache.at < 20000) return rssCache.data;

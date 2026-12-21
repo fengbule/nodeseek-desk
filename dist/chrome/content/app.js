@@ -2490,6 +2490,28 @@
           }
           break;
         }
+        case "toggle-poll-opt": {
+          this.handlePollToggle(btn);
+          break;
+        }
+        case "submit-poll": {
+          this.handlePollSubmit(btn);
+          break;
+        }
+        case "retry-poll":
+        case "refresh-poll":
+        case "load-poll": {
+          const card = btn.closest(".nsc-poll-card");
+          const vid = Number((card && card.dataset.voteId) || btn.dataset.voteId || 0);
+          if (card && vid) {
+            if (action === "load-poll") {
+              if (!this._pollManualLoaded) this._pollManualLoaded = new Set();
+              this._pollManualLoaded.add(vid);
+            }
+            this.loadPollCard(card, vid, action === "retry-poll" || action === "refresh-poll");
+          }
+          break;
+        }
         case "copy-code-plain": {
           const wrap = btn.closest(".nsc-code-wrap");
           const codeEl = wrap && wrap.querySelector("code");
@@ -3094,6 +3116,239 @@
             }
           }
         });
+      }
+
+      // Hydrate NodeSeek inline polls (nsapp://vote?id=N)
+      if (!container.classList.contains("nsc-modal-preview") && !container.closest(".nsc-modal-preview")) {
+        this.hydratePolls(container);
+      }
+    }
+
+    hydratePolls(container) {
+      if (!container || !ns.api || !ns.api.fetchVoteInfo) return;
+      const targets = [];
+
+      // 1) Sanitized <a data-nsapp-vote="N"> or <a>nsapp://vote?id=N</a>
+      container.querySelectorAll("[data-nsapp-vote], .nsc-prose a").forEach((el) => {
+        if (el.closest(".nsc-poll-card, .nsc-poll-preview-pill, pre, code")) return;
+        let vid = Number(el.getAttribute("data-nsapp-vote") || 0);
+        if (!vid) {
+          const m = (el.textContent || "").trim().match(/^nsapp:\/\/vote\?id=(\d+)$/i);
+          if (m) vid = Number(m[1]);
+        }
+        if (vid > 0) targets.push({ node: el, voteId: vid });
+      });
+
+      // 2) Bare text nodes containing nsapp://vote?id=N
+      container.querySelectorAll(".nsc-prose").forEach((prose) => {
+        const walker = document.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
+        const textNodes = [];
+        let node;
+        while ((node = walker.nextNode())) {
+          if (!node.nodeValue || !/nsapp:\/\/vote\?id=\d+/i.test(node.nodeValue)) continue;
+          if (node.parentElement && node.parentElement.closest("pre, code, a, .nsc-poll-card, .nsc-poll-preview-pill, [data-nsapp-vote]")) continue;
+          textNodes.push(node);
+        }
+        for (const tn of textNodes) {
+          const re = /nsapp:\/\/vote\?id=(\d+)/gi;
+          const val = tn.nodeValue || "";
+          let last = 0;
+          let m;
+          const frag = document.createDocumentFragment();
+          const localCards = [];
+          while ((m = re.exec(val)) !== null) {
+            if (m.index > last) frag.appendChild(document.createTextNode(val.slice(last, m.index)));
+            const vid = Number(m[1]);
+            const ph = document.createElement("span");
+            ph.setAttribute("data-nsapp-vote-inline", String(vid));
+            frag.appendChild(ph);
+            localCards.push({ node: ph, voteId: vid });
+            last = m.index + m[0].length;
+          }
+          if (!localCards.length) continue;
+          if (last < val.length) frag.appendChild(document.createTextNode(val.slice(last)));
+          tn.parentNode.replaceChild(frag, tn);
+          targets.push(...localCards);
+        }
+      });
+
+      if (!targets.length) return;
+      if (!this._pollManualLoaded) this._pollManualLoaded = new Set();
+      const autoLoadedIds = new Set();
+      const MAX_AUTO_POLLS = 5;
+
+      for (const { node, voteId } of targets) {
+        if (!node.parentNode) continue;
+        const card = document.createElement("div");
+        card.className = "nsc-poll-card";
+        card.dataset.voteId = String(voteId);
+        node.replaceWith(card);
+
+        const shouldAutoLoad =
+          autoLoadedIds.has(voteId) ||
+          autoLoadedIds.size < MAX_AUTO_POLLS ||
+          this._pollManualLoaded.has(voteId);
+        if (shouldAutoLoad) {
+          autoLoadedIds.add(voteId);
+          this.loadPollCard(card, voteId, false);
+        } else {
+          card.innerHTML = `
+            <div class="nsc-poll-loading">
+              <span>投票 #${voteId}（单页超过 ${MAX_AUTO_POLLS} 个投票已按需折叠）</span>
+              <div class="nsc-poll-foot-actions">
+                <button type="button" class="nsc-btn sm" data-action="load-poll" data-vote-id="${voteId}">加载投票</button>
+                <button type="button" class="nsc-btn ghost sm" data-action="open-native-post">原站查看</button>
+              </div>
+            </div>
+          `;
+        }
+      }
+    }
+
+    async loadPollCard(card, voteId, force = false) {
+      if (!card || !voteId) return;
+      card.innerHTML = `<div class="nsc-poll-loading"><span>正在加载投票 #${voteId}...</span></div>`;
+      try {
+        const info = await ns.api.fetchVoteInfo(voteId, force);
+        if (!card.isConnected) return;
+        this.renderPollCard(card, info);
+      } catch (err) {
+        if (!card.isConnected) return;
+        const msg = esc((err && err.message) || "加载失败");
+        card.innerHTML = `
+          <div class="nsc-poll-error">
+            <span>投票 #${voteId} 暂不可用：${msg}</span>
+            <div class="nsc-poll-foot-actions">
+              <button type="button" class="nsc-btn sm" data-action="retry-poll" data-vote-id="${voteId}">重试</button>
+              <button type="button" class="nsc-btn ghost sm" data-action="open-native-post">原站投票</button>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    renderPollCard(card, info) {
+      if (!card || !info) return;
+      if (!this._pollDataMap) this._pollDataMap = new Map();
+      if (!this._pollSelections) this._pollSelections = new Map();
+      this._pollDataMap.set(info.id, info);
+
+      const signedIn = Boolean(this.state.user && this.state.user.signedIn);
+      const canVote = signedIn && !info.hasVoted && !info.locked && info.items.length > 0;
+      const selected = this._pollSelections.get(info.id) || new Set();
+      const total = info.totalVotes >= 0 ? info.totalVotes : 0;
+
+      const tags = [];
+      tags.push(`<span class="nsc-poll-tag">${info.multiple ? (info.maxChoices > 1 && info.maxChoices < info.items.length ? `多选(最多${info.maxChoices})` : "多选") : "单选"}</span>`);
+      if (info.isPublic === true) tags.push(`<span class="nsc-poll-tag">公开</span>`);
+      else if (info.isPublic === false) tags.push(`<span class="nsc-poll-tag">匿名</span>`);
+      if (info.hasVoted) tags.push(`<span class="nsc-poll-tag is-voted">已投</span>`);
+      if (info.locked) tags.push(`<span class="nsc-poll-tag is-locked">已结束</span>`);
+
+      const optsHtml = info.items.length
+        ? info.items
+            .map((it) => {
+              const isSelected = selected.has(it.id);
+              const pct = info.showResults && total > 0 && it.count >= 0 ? Math.round((it.count / total) * 100) : 0;
+              const statText = info.showResults && it.count >= 0 ? `${it.count} 票 · ${pct}%` : "";
+              const barHtml = info.showResults && it.count >= 0 ? `<span class="nsc-poll-bar" style="width:${pct}%"></span>` : "";
+              const checkHtml = `<span class="nsc-poll-check${info.multiple ? " is-multi" : ""}">${it.voted || isSelected ? "✓" : ""}</span>`;
+              if (canVote) {
+                return `
+                  <button type="button" class="nsc-poll-opt is-selectable${isSelected ? " is-selected" : ""}" data-action="toggle-poll-opt" data-vote-id="${info.id}" data-item-id="${it.id}">
+                    ${barHtml}
+                    <span class="nsc-poll-opt-left">${checkHtml}<span class="nsc-poll-opt-text">${esc(it.text)}</span></span>
+                    ${statText ? `<span class="nsc-poll-stat">${statText}</span>` : ""}
+                  </button>
+                `;
+              }
+              return `
+                <div class="nsc-poll-opt${it.voted ? " is-voted" : ""}">
+                  ${barHtml}
+                  <span class="nsc-poll-opt-left">${info.hasVoted || info.locked ? checkHtml : ""}<span class="nsc-poll-opt-text">${esc(it.text)}</span></span>
+                  ${statText ? `<span class="nsc-poll-stat">${statText}</span>` : ""}
+                </div>
+              `;
+            })
+            .join("")
+        : `<div class="nsc-poll-loading"><span>暂无选项</span></div>`;
+
+      const footParts = [];
+      if (info.showResults && info.totalVotes >= 0) footParts.push(`共 ${info.totalVotes} 票`);
+      if (info.voterCount > 0) footParts.push(`${info.voterCount} 人参与`);
+      if (!signedIn && !info.locked) footParts.push("登录后可投票");
+      else if (canVote && !info.showResults) footParts.push("投票后查看结果");
+      if (info.deadline) footParts.push(`截止 ${esc(info.deadline.slice(0, 16).replace("T", " "))}`);
+
+      card.innerHTML = `
+        <div class="nsc-poll-head">
+          <div class="nsc-poll-title">${esc(info.title)}</div>
+          <div class="nsc-poll-tags">${tags.join("")}</div>
+        </div>
+        <div class="nsc-poll-options">${optsHtml}</div>
+        <div class="nsc-poll-foot">
+          <span>${footParts.join(" · ") || `投票 #${info.id}`}</span>
+          <div class="nsc-poll-foot-actions">
+            <button type="button" class="nsc-btn ghost sm" data-action="refresh-poll" data-vote-id="${info.id}" title="刷新投票结果">刷新</button>
+            <button type="button" class="nsc-btn ghost sm" data-action="open-native-post" title="在原站查看投票详情/投票人">原站</button>
+            ${canVote ? `<button type="button" class="nsc-btn primary sm" data-action="submit-poll" data-vote-id="${info.id}" ${selected.size ? "" : "disabled"}>提交投票</button>` : ""}
+          </div>
+        </div>
+      `;
+    }
+
+    handlePollToggle(btn) {
+      const card = btn.closest(".nsc-poll-card");
+      const voteId = Number(btn.dataset.voteId || (card && card.dataset.voteId) || 0);
+      const itemId = Number(btn.dataset.itemId || 0);
+      if (!card || !voteId || !itemId) return;
+      const info = this._pollDataMap && this._pollDataMap.get(voteId);
+      if (!info || info.hasVoted || info.locked) return;
+      if (!this._pollSelections) this._pollSelections = new Map();
+      const sel = this._pollSelections.get(voteId) || new Set();
+      if (info.multiple) {
+        if (sel.has(itemId)) {
+          sel.delete(itemId);
+        } else {
+          if (info.maxChoices > 0 && sel.size >= info.maxChoices) {
+            this.toast(`最多只能选择 ${info.maxChoices} 项`);
+            return;
+          }
+          sel.add(itemId);
+        }
+      } else {
+        sel.clear();
+        sel.add(itemId);
+      }
+      this._pollSelections.set(voteId, sel);
+      this.renderPollCard(card, info);
+    }
+
+    async handlePollSubmit(btn) {
+      const card = btn.closest(".nsc-poll-card");
+      const voteId = Number(btn.dataset.voteId || (card && card.dataset.voteId) || 0);
+      if (!card || !voteId) return;
+      const sel = this._pollSelections && this._pollSelections.get(voteId);
+      const ids = sel ? Array.from(sel) : [];
+      if (!ids.length) {
+        this.toast("请先选择投票选项");
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "提交中...";
+      try {
+        const updated = await ns.api.submitVote(voteId, ids);
+        this._pollSelections.delete(voteId);
+        this.toast("投票成功", "ok");
+        if (updated && updated.items && updated.items.length) {
+          this.renderPollCard(card, updated);
+        } else {
+          await this.loadPollCard(card, voteId, true);
+        }
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = "提交投票";
+        this.toast((err && err.message) || "投票失败，请尝试在原站投票", "err");
       }
     }
 

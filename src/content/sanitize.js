@@ -72,12 +72,22 @@
     const el = outDoc.createElement(tag.toLowerCase());
 
     if (tag === "A") {
-      const href = safeURL(node.getAttribute("href"), true);
-      if (href) {
-        el.setAttribute("href", href);
-        if (/^https?:\/\//i.test(href) && !href.startsWith(ns.BASE_URL)) {
-          el.setAttribute("target", "_blank");
-          el.setAttribute("rel", "noopener noreferrer nofollow");
+      const rawHref = (node.getAttribute("href") || "").trim();
+      const rawText = (node.textContent || "").trim();
+      const voteMatch =
+        rawHref.match(/^nsapp:\/\/vote\?id=(\d+)/i) ||
+        (!rawHref && rawText.match(/^nsapp:\/\/vote\?id=(\d+)$/i));
+      if (voteMatch) {
+        el.setAttribute("data-nsapp-vote", voteMatch[1]);
+        el.setAttribute("class", "nsc-vote-ref");
+      } else {
+        const href = safeURL(rawHref, true);
+        if (href) {
+          el.setAttribute("href", href);
+          if (/^https?:\/\//i.test(href) && !href.startsWith(ns.BASE_URL)) {
+            el.setAttribute("target", "_blank");
+            el.setAttribute("rel", "noopener noreferrer nofollow");
+          }
         }
       }
     } else if (tag === "IMG") {
@@ -190,6 +200,7 @@
         : `:${escapeHTML(lower)}:`;
     });
     text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    text = text.replace(/nsapp:\/\/vote\?id=(\d+)/gi, '<span class="nsc-poll-preview-pill" data-nsapp-vote-preview="$1">投票 #$1 · 发布后自动渲染</span>');
     text = text.replace(/`([^`\n]+)`/g, "<code>$1</code>");
     text = text.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
     text = text.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");

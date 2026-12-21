@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NodeSeek Desk
 // @namespace    https://github.com/fengbule/nodeseek-desk
-// @version      2.4.1
+// @version      2.4.2
 // @description  NodeSeek Desk — 极简三栏工作台：全板块（含内版/推广/生活）、无缝加载、发帖编辑预览与 Markdown 工具栏、NodeImage 自动粘贴传图、原生表情短代码、主楼/楼层加鸡腿、自动签到、过滤拉黑、个人主页与收藏正文搜索，支持一键切回原站。
 // @author       fengbule
 // @license      MIT
@@ -459,7 +459,7 @@
   const ns = (__nsc_scope = __nsc_scope || {});
 
   ns.BASE_URL = "https://www.nodeseek.com";
-  ns.APP_VERSION = "2.4.1";
+  ns.APP_VERSION = "2.4.2";
   ns.RSS_URL = "https://rss.nodeseek.com/";
   ns.NODEIMAGE_UPLOAD_URL = "https://api.nodeimage.com/api/upload";
   ns.NODEIMAGE_APIKEY_URL = "https://api.nodeimage.com/api/user/api-key";
@@ -915,12 +915,22 @@
     const el = outDoc.createElement(tag.toLowerCase());
 
     if (tag === "A") {
-      const href = safeURL(node.getAttribute("href"), true);
-      if (href) {
-        el.setAttribute("href", href);
-        if (/^https?:\/\//i.test(href) && !href.startsWith(ns.BASE_URL)) {
-          el.setAttribute("target", "_blank");
-          el.setAttribute("rel", "noopener noreferrer nofollow");
+      const rawHref = (node.getAttribute("href") || "").trim();
+      const rawText = (node.textContent || "").trim();
+      const voteMatch =
+        rawHref.match(/^nsapp:\/\/vote\?id=(\d+)/i) ||
+        (!rawHref && rawText.match(/^nsapp:\/\/vote\?id=(\d+)$/i));
+      if (voteMatch) {
+        el.setAttribute("data-nsapp-vote", voteMatch[1]);
+        el.setAttribute("class", "nsc-vote-ref");
+      } else {
+        const href = safeURL(rawHref, true);
+        if (href) {
+          el.setAttribute("href", href);
+          if (/^https?:\/\//i.test(href) && !href.startsWith(ns.BASE_URL)) {
+            el.setAttribute("target", "_blank");
+            el.setAttribute("rel", "noopener noreferrer nofollow");
+          }
         }
       }
     } else if (tag === "IMG") {
@@ -1033,6 +1043,7 @@
         : `:${escapeHTML(lower)}:`;
     });
     text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    text = text.replace(/nsapp:\/\/vote\?id=(\d+)/gi, '<span class="nsc-poll-preview-pill" data-nsapp-vote-preview="$1">投票 #$1 · 发布后自动渲染</span>');
     text = text.replace(/`([^`\n]+)`/g, "<code>$1</code>");
     text = text.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
     text = text.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
@@ -1877,11 +1888,155 @@
   }
 
   const rssCache = { at: 0, data: null };
+  const voteCache = new Map();
+
+  async function computeDynamicSign(method, urlStr, bodyStr = "") {
+    try {
+      if (!globalThis.crypto || !crypto.subtle || typeof TextEncoder === "undefined") return "";
+      const payload = `${String(method || "GET").toUpperCase()}\n\n${urlStr}\n\n${(globalThis.navigator && navigator.userAgent) || ""}\n\n${bodyStr || ""}`;
+      const buf = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(payload));
+      return Array.from(new Uint8Array(buf))
+        .map((b) => b.toString(16).padStart(2, "0"))
+        .join("");
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function normalizeVoteInfo(voteId, raw) {
+    const src = (raw && (raw.data || raw.vote || raw.info)) || raw || {};
+    const rawItems = Array.isArray(src.items)
+      ? src.items
+      : Array.isArray(src.options)
+      ? src.options
+      : Array.isArray(src.choices)
+      ? src.choices
+      : [];
+    const items = rawItems.map((it, idx) => {
+      const rawCount = it.count ?? it.votes ?? it.vote_count ?? it.voteCount;
+      const count = rawCount === null || rawCount === undefined || rawCount === "" ? -1 : Number(rawCount);
+      return {
+        id: Number(it.id ?? it.item_id ?? it.itemId ?? it.option_id ?? it.optionId ?? idx + 1),
+        text: String(it.text ?? it.title ?? it.content ?? it.label ?? it.name ?? `选项 ${idx + 1}`).trim(),
+        count: Number.isFinite(count) ? count : -1,
+        voted: Boolean(it.voted || it.isVoted || it.is_voted || it.selected || it.my_vote)
+      };
+    });
+    const maxChoicesRaw = Number(src.max_choices ?? src.maxChoices ?? 0);
+    const multiple = Boolean(src.multiple || src.isMultiple || src.is_multiple || src.multi || maxChoicesRaw > 1);
+    const locked = Boolean(
+      src.locked || src.isLocked || src.is_locked || src.closed || src.ended || src.status === "locked" || src.status === "closed"
+    );
+    const hasVoted = Boolean(src.hasVoted || src.has_voted || src.voted || items.some((it) => it.voted));
+    const hasCounts = items.some((it) => it.count >= 0);
+    const totalFromItems = hasCounts ? items.reduce((s, it) => s + Math.max(0, it.count), 0) : -1;
+    const rawTotal = src.totalVotes ?? src.total_votes ?? src.total;
+    const totalVotes =
+      rawTotal !== null && rawTotal !== undefined && rawTotal !== "" && Number.isFinite(Number(rawTotal))
+        ? Number(rawTotal)
+        : totalFromItems;
+    const voterCount = Number(src.voterCount ?? src.voter_count ?? src.voters_count ?? src.participants ?? 0) || 0;
+    const rawPublic = src.isPublic ?? src.is_public ?? src.public;
+    return {
+      id: Number(src.id ?? src.voteId ?? src.vote_id ?? voteId),
+      title: String(src.title ?? src.topic ?? src.question ?? src.name ?? `投票 #${voteId}`).trim(),
+      items,
+      multiple,
+      maxChoices: maxChoicesRaw > 0 ? maxChoicesRaw : multiple ? items.length || 1 : 1,
+      isPublic: rawPublic === undefined ? null : Boolean(rawPublic),
+      locked,
+      hasVoted,
+      showResults: Boolean(hasVoted || locked || hasCounts),
+      totalVotes,
+      voterCount,
+      deadline: String(src.expired_at || src.expiredAt || src.end_time || src.endTime || src.deadline || "").trim()
+    };
+  }
+
+  async function signedVoteFetch(method, path, bodyObj = null) {
+    const fullUrl = `${ns.BASE_URL}${path}`;
+    const bodyStr = bodyObj !== null ? JSON.stringify(bodyObj) : "";
+    const runOnce = async (signTarget) => {
+      const headers = {
+        Accept: "application/json, text/plain, */*",
+        "X-Requested-With": "XMLHttpRequest"
+      };
+      if (bodyObj !== null) headers["Content-Type"] = "application/json";
+      const sign = await computeDynamicSign(method, signTarget, bodyStr);
+      if (sign) headers["x-dynamic-sign"] = sign;
+      const resp = await fetch(fullUrl, {
+        method,
+        credentials: "same-origin",
+        headers,
+        body: bodyObj !== null ? bodyStr : undefined
+      });
+      const text = await resp.text();
+      let json = {};
+      try {
+        json = JSON.parse(text);
+      } catch (_) {
+        const err = new Error(isChallengeHTML(resp.status, text) ? "触发 Cloudflare 验证，请在原站完成投票" : `投票接口返回非 JSON (HTTP ${resp.status})`);
+        err.status = resp.status;
+        throw err;
+      }
+      return { resp, json };
+    };
+
+    let { resp, json } = await runOnce(fullUrl);
+    const errMsg = String((json && json.message) || "");
+    if (!resp.ok && (resp.status === 400 || resp.status === 403) && /sign/i.test(errMsg)) {
+      ({ resp, json } = await runOnce(path));
+    }
+    if (!resp.ok) {
+      const err = new Error((json && json.message) || `投票请求失败 (HTTP ${resp.status})`);
+      err.status = resp.status;
+      throw err;
+    }
+    if (json && json.success === false) {
+      throw new Error(json.message || "投票操作失败");
+    }
+    return json;
+  }
 
   ns.api = {
     extractUserFromDoc,
     parseFeedDocument,
     parsePostDocument,
+    normalizeVoteInfo,
+
+    invalidateVote(voteId) {
+      if (voteId === undefined || voteId === null) voteCache.clear();
+      else voteCache.delete(Number(voteId));
+    },
+
+    async fetchVoteInfo(voteId, force = false) {
+      const id = Number(voteId || 0);
+      if (!id) throw new Error("无效的投票 ID");
+      const cached = voteCache.get(id);
+      if (!force && cached && Date.now() - cached.at < 20000) return cached.data;
+      const raw = await signedVoteFetch("GET", `/api/vote/info/${id}`, null);
+      const data = normalizeVoteInfo(id, raw);
+      if (voteCache.size > 40) {
+        const firstKey = voteCache.keys().next().value;
+        voteCache.delete(firstKey);
+      }
+      voteCache.set(id, { at: Date.now(), data });
+      return data;
+    },
+
+    async submitVote(voteId, itemIds) {
+      const id = Number(voteId || 0);
+      const ids = (Array.isArray(itemIds) ? itemIds : [itemIds]).map(Number).filter((n) => n > 0);
+      if (!id || !ids.length) throw new Error("请先选择投票选项");
+      const raw = await signedVoteFetch("POST", "/api/vote/voteforitem", { ids });
+      voteCache.delete(id);
+      try {
+        return await this.fetchVoteInfo(id, true);
+      } catch (_) {
+        const fallback = normalizeVoteInfo(id, raw);
+        return fallback.items.length ? fallback : null;
+      }
+    },
 
     async fetchRSS() {
       if (rssCache.data && Date.now() - rssCache.at < 20000) return rssCache.data;
@@ -3813,6 +3968,175 @@ button.nsc-profile-stat.active { border-color: var(--accent); background: var(--
 .nsc-theme-light .nsc-code-wrap:not(.is-ansi) .hc { color: #94a3b8; }
 :host([data-theme="light"]) .nsc-code-wrap:not(.is-ansi) .hn,
 .nsc-theme-light .nsc-code-wrap:not(.is-ansi) .hn { color: #b45309; }
+
+/* =========================
+   v2.4.2 Inline nsapp://vote Poll Card
+   ========================= */
+.nsc-poll-card {
+  margin: 12px 0;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.45;
+  max-width: 620px;
+}
+.nsc-poll-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.nsc-poll-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+  flex: 1 1 200px;
+  min-width: 0;
+  word-break: break-word;
+}
+.nsc-poll-tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.nsc-poll-tag {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--bg-active);
+  color: var(--fg-secondary);
+}
+.nsc-poll-tag.is-voted { background: var(--accent-soft); color: var(--accent); }
+.nsc-poll-tag.is-locked { color: var(--fg-muted); }
+.nsc-poll-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.nsc-poll-opt {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  color: var(--fg);
+  text-align: left;
+  overflow: hidden;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+button.nsc-poll-opt.is-selectable { cursor: pointer; }
+button.nsc-poll-opt.is-selectable:hover { border-color: var(--border-strong); background: var(--bg-hover); }
+button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(--accent-soft); }
+.nsc-poll-opt.is-voted { border-color: var(--accent); }
+.nsc-poll-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--bg-active);
+  pointer-events: none;
+  transition: width 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.nsc-poll-opt.is-voted .nsc-poll-bar { background: var(--accent-soft); }
+.nsc-poll-opt-left {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.nsc-poll-opt-text {
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.nsc-poll-check {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--fg-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  line-height: 1;
+  color: #fff;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.nsc-poll-check.is-multi { border-radius: 4px; }
+.nsc-poll-opt.is-selected .nsc-poll-check,
+.nsc-poll-opt.is-voted .nsc-poll-check {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.nsc-poll-stat {
+  position: relative;
+  z-index: 1;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--fg-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.nsc-poll-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+.nsc-poll-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.nsc-poll-loading,
+.nsc-poll-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--fg-secondary);
+}
+.nsc-poll-preview-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--fg-secondary);
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.nsc-vote-ref {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--fg-secondary);
+}
 `;
 })();
 
@@ -6310,6 +6634,28 @@ button.nsc-profile-stat.active { border-color: var(--accent); background: var(--
           }
           break;
         }
+        case "toggle-poll-opt": {
+          this.handlePollToggle(btn);
+          break;
+        }
+        case "submit-poll": {
+          this.handlePollSubmit(btn);
+          break;
+        }
+        case "retry-poll":
+        case "refresh-poll":
+        case "load-poll": {
+          const card = btn.closest(".nsc-poll-card");
+          const vid = Number((card && card.dataset.voteId) || btn.dataset.voteId || 0);
+          if (card && vid) {
+            if (action === "load-poll") {
+              if (!this._pollManualLoaded) this._pollManualLoaded = new Set();
+              this._pollManualLoaded.add(vid);
+            }
+            this.loadPollCard(card, vid, action === "retry-poll" || action === "refresh-poll");
+          }
+          break;
+        }
         case "copy-code-plain": {
           const wrap = btn.closest(".nsc-code-wrap");
           const codeEl = wrap && wrap.querySelector("code");
@@ -6914,6 +7260,239 @@ button.nsc-profile-stat.active { border-color: var(--accent); background: var(--
             }
           }
         });
+      }
+
+      // Hydrate NodeSeek inline polls (nsapp://vote?id=N)
+      if (!container.classList.contains("nsc-modal-preview") && !container.closest(".nsc-modal-preview")) {
+        this.hydratePolls(container);
+      }
+    }
+
+    hydratePolls(container) {
+      if (!container || !ns.api || !ns.api.fetchVoteInfo) return;
+      const targets = [];
+
+      // 1) Sanitized <a data-nsapp-vote="N"> or <a>nsapp://vote?id=N</a>
+      container.querySelectorAll("[data-nsapp-vote], .nsc-prose a").forEach((el) => {
+        if (el.closest(".nsc-poll-card, .nsc-poll-preview-pill, pre, code")) return;
+        let vid = Number(el.getAttribute("data-nsapp-vote") || 0);
+        if (!vid) {
+          const m = (el.textContent || "").trim().match(/^nsapp:\/\/vote\?id=(\d+)$/i);
+          if (m) vid = Number(m[1]);
+        }
+        if (vid > 0) targets.push({ node: el, voteId: vid });
+      });
+
+      // 2) Bare text nodes containing nsapp://vote?id=N
+      container.querySelectorAll(".nsc-prose").forEach((prose) => {
+        const walker = document.createTreeWalker(prose, NodeFilter.SHOW_TEXT);
+        const textNodes = [];
+        let node;
+        while ((node = walker.nextNode())) {
+          if (!node.nodeValue || !/nsapp:\/\/vote\?id=\d+/i.test(node.nodeValue)) continue;
+          if (node.parentElement && node.parentElement.closest("pre, code, a, .nsc-poll-card, .nsc-poll-preview-pill, [data-nsapp-vote]")) continue;
+          textNodes.push(node);
+        }
+        for (const tn of textNodes) {
+          const re = /nsapp:\/\/vote\?id=(\d+)/gi;
+          const val = tn.nodeValue || "";
+          let last = 0;
+          let m;
+          const frag = document.createDocumentFragment();
+          const localCards = [];
+          while ((m = re.exec(val)) !== null) {
+            if (m.index > last) frag.appendChild(document.createTextNode(val.slice(last, m.index)));
+            const vid = Number(m[1]);
+            const ph = document.createElement("span");
+            ph.setAttribute("data-nsapp-vote-inline", String(vid));
+            frag.appendChild(ph);
+            localCards.push({ node: ph, voteId: vid });
+            last = m.index + m[0].length;
+          }
+          if (!localCards.length) continue;
+          if (last < val.length) frag.appendChild(document.createTextNode(val.slice(last)));
+          tn.parentNode.replaceChild(frag, tn);
+          targets.push(...localCards);
+        }
+      });
+
+      if (!targets.length) return;
+      if (!this._pollManualLoaded) this._pollManualLoaded = new Set();
+      const autoLoadedIds = new Set();
+      const MAX_AUTO_POLLS = 5;
+
+      for (const { node, voteId } of targets) {
+        if (!node.parentNode) continue;
+        const card = document.createElement("div");
+        card.className = "nsc-poll-card";
+        card.dataset.voteId = String(voteId);
+        node.replaceWith(card);
+
+        const shouldAutoLoad =
+          autoLoadedIds.has(voteId) ||
+          autoLoadedIds.size < MAX_AUTO_POLLS ||
+          this._pollManualLoaded.has(voteId);
+        if (shouldAutoLoad) {
+          autoLoadedIds.add(voteId);
+          this.loadPollCard(card, voteId, false);
+        } else {
+          card.innerHTML = `
+            <div class="nsc-poll-loading">
+              <span>投票 #${voteId}（单页超过 ${MAX_AUTO_POLLS} 个投票已按需折叠）</span>
+              <div class="nsc-poll-foot-actions">
+                <button type="button" class="nsc-btn sm" data-action="load-poll" data-vote-id="${voteId}">加载投票</button>
+                <button type="button" class="nsc-btn ghost sm" data-action="open-native-post">原站查看</button>
+              </div>
+            </div>
+          `;
+        }
+      }
+    }
+
+    async loadPollCard(card, voteId, force = false) {
+      if (!card || !voteId) return;
+      card.innerHTML = `<div class="nsc-poll-loading"><span>正在加载投票 #${voteId}...</span></div>`;
+      try {
+        const info = await ns.api.fetchVoteInfo(voteId, force);
+        if (!card.isConnected) return;
+        this.renderPollCard(card, info);
+      } catch (err) {
+        if (!card.isConnected) return;
+        const msg = esc((err && err.message) || "加载失败");
+        card.innerHTML = `
+          <div class="nsc-poll-error">
+            <span>投票 #${voteId} 暂不可用：${msg}</span>
+            <div class="nsc-poll-foot-actions">
+              <button type="button" class="nsc-btn sm" data-action="retry-poll" data-vote-id="${voteId}">重试</button>
+              <button type="button" class="nsc-btn ghost sm" data-action="open-native-post">原站投票</button>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    renderPollCard(card, info) {
+      if (!card || !info) return;
+      if (!this._pollDataMap) this._pollDataMap = new Map();
+      if (!this._pollSelections) this._pollSelections = new Map();
+      this._pollDataMap.set(info.id, info);
+
+      const signedIn = Boolean(this.state.user && this.state.user.signedIn);
+      const canVote = signedIn && !info.hasVoted && !info.locked && info.items.length > 0;
+      const selected = this._pollSelections.get(info.id) || new Set();
+      const total = info.totalVotes >= 0 ? info.totalVotes : 0;
+
+      const tags = [];
+      tags.push(`<span class="nsc-poll-tag">${info.multiple ? (info.maxChoices > 1 && info.maxChoices < info.items.length ? `多选(最多${info.maxChoices})` : "多选") : "单选"}</span>`);
+      if (info.isPublic === true) tags.push(`<span class="nsc-poll-tag">公开</span>`);
+      else if (info.isPublic === false) tags.push(`<span class="nsc-poll-tag">匿名</span>`);
+      if (info.hasVoted) tags.push(`<span class="nsc-poll-tag is-voted">已投</span>`);
+      if (info.locked) tags.push(`<span class="nsc-poll-tag is-locked">已结束</span>`);
+
+      const optsHtml = info.items.length
+        ? info.items
+            .map((it) => {
+              const isSelected = selected.has(it.id);
+              const pct = info.showResults && total > 0 && it.count >= 0 ? Math.round((it.count / total) * 100) : 0;
+              const statText = info.showResults && it.count >= 0 ? `${it.count} 票 · ${pct}%` : "";
+              const barHtml = info.showResults && it.count >= 0 ? `<span class="nsc-poll-bar" style="width:${pct}%"></span>` : "";
+              const checkHtml = `<span class="nsc-poll-check${info.multiple ? " is-multi" : ""}">${it.voted || isSelected ? "✓" : ""}</span>`;
+              if (canVote) {
+                return `
+                  <button type="button" class="nsc-poll-opt is-selectable${isSelected ? " is-selected" : ""}" data-action="toggle-poll-opt" data-vote-id="${info.id}" data-item-id="${it.id}">
+                    ${barHtml}
+                    <span class="nsc-poll-opt-left">${checkHtml}<span class="nsc-poll-opt-text">${esc(it.text)}</span></span>
+                    ${statText ? `<span class="nsc-poll-stat">${statText}</span>` : ""}
+                  </button>
+                `;
+              }
+              return `
+                <div class="nsc-poll-opt${it.voted ? " is-voted" : ""}">
+                  ${barHtml}
+                  <span class="nsc-poll-opt-left">${info.hasVoted || info.locked ? checkHtml : ""}<span class="nsc-poll-opt-text">${esc(it.text)}</span></span>
+                  ${statText ? `<span class="nsc-poll-stat">${statText}</span>` : ""}
+                </div>
+              `;
+            })
+            .join("")
+        : `<div class="nsc-poll-loading"><span>暂无选项</span></div>`;
+
+      const footParts = [];
+      if (info.showResults && info.totalVotes >= 0) footParts.push(`共 ${info.totalVotes} 票`);
+      if (info.voterCount > 0) footParts.push(`${info.voterCount} 人参与`);
+      if (!signedIn && !info.locked) footParts.push("登录后可投票");
+      else if (canVote && !info.showResults) footParts.push("投票后查看结果");
+      if (info.deadline) footParts.push(`截止 ${esc(info.deadline.slice(0, 16).replace("T", " "))}`);
+
+      card.innerHTML = `
+        <div class="nsc-poll-head">
+          <div class="nsc-poll-title">${esc(info.title)}</div>
+          <div class="nsc-poll-tags">${tags.join("")}</div>
+        </div>
+        <div class="nsc-poll-options">${optsHtml}</div>
+        <div class="nsc-poll-foot">
+          <span>${footParts.join(" · ") || `投票 #${info.id}`}</span>
+          <div class="nsc-poll-foot-actions">
+            <button type="button" class="nsc-btn ghost sm" data-action="refresh-poll" data-vote-id="${info.id}" title="刷新投票结果">刷新</button>
+            <button type="button" class="nsc-btn ghost sm" data-action="open-native-post" title="在原站查看投票详情/投票人">原站</button>
+            ${canVote ? `<button type="button" class="nsc-btn primary sm" data-action="submit-poll" data-vote-id="${info.id}" ${selected.size ? "" : "disabled"}>提交投票</button>` : ""}
+          </div>
+        </div>
+      `;
+    }
+
+    handlePollToggle(btn) {
+      const card = btn.closest(".nsc-poll-card");
+      const voteId = Number(btn.dataset.voteId || (card && card.dataset.voteId) || 0);
+      const itemId = Number(btn.dataset.itemId || 0);
+      if (!card || !voteId || !itemId) return;
+      const info = this._pollDataMap && this._pollDataMap.get(voteId);
+      if (!info || info.hasVoted || info.locked) return;
+      if (!this._pollSelections) this._pollSelections = new Map();
+      const sel = this._pollSelections.get(voteId) || new Set();
+      if (info.multiple) {
+        if (sel.has(itemId)) {
+          sel.delete(itemId);
+        } else {
+          if (info.maxChoices > 0 && sel.size >= info.maxChoices) {
+            this.toast(`最多只能选择 ${info.maxChoices} 项`);
+            return;
+          }
+          sel.add(itemId);
+        }
+      } else {
+        sel.clear();
+        sel.add(itemId);
+      }
+      this._pollSelections.set(voteId, sel);
+      this.renderPollCard(card, info);
+    }
+
+    async handlePollSubmit(btn) {
+      const card = btn.closest(".nsc-poll-card");
+      const voteId = Number(btn.dataset.voteId || (card && card.dataset.voteId) || 0);
+      if (!card || !voteId) return;
+      const sel = this._pollSelections && this._pollSelections.get(voteId);
+      const ids = sel ? Array.from(sel) : [];
+      if (!ids.length) {
+        this.toast("请先选择投票选项");
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = "提交中...";
+      try {
+        const updated = await ns.api.submitVote(voteId, ids);
+        this._pollSelections.delete(voteId);
+        this.toast("投票成功", "ok");
+        if (updated && updated.items && updated.items.length) {
+          this.renderPollCard(card, updated);
+        } else {
+          await this.loadPollCard(card, voteId, true);
+        }
+      } catch (err) {
+        btn.disabled = false;
+        btn.textContent = "提交投票";
+        this.toast((err && err.message) || "投票失败，请尝试在原站投票", "err");
       }
     }
 
