@@ -1184,7 +1184,7 @@
       this._prefetchTimer = setTimeout(() => {
         this._lastPrefetchId = id;
         ns.api.prefetchPost(id, Number(item.dataset.page || 1));
-      }, 85);
+      }, 50);
     }
 
     handlePointerOut(e) {
@@ -3034,20 +3034,26 @@
             }
             this._ansiCache.set(cacheKey, rendered);
           }
-          const parsedDoc = new DOMParser().parseFromString(`<pre><code>${rendered}</code></pre>`, "text/html");
-          const parsedCode = parsedDoc.querySelector("code");
-          if (parsedCode) {
-            codeEl.textContent = "";
-            while (parsedCode.firstChild) codeEl.appendChild(parsedCode.firstChild);
-          }
+          const tpl = document.createElement("template");
+          tpl.innerHTML = rendered;
+          codeEl.textContent = "";
+          codeEl.appendChild(tpl.content);
         } else if (!isAnsi && ns.highlightCode && codeEl && rawText.length > 0 && rawText.length < 24000) {
-          const highlighted = ns.highlightCode(rawText);
-          const parsedDoc = new DOMParser().parseFromString(`<pre><code>${highlighted}</code></pre>`, "text/html");
-          const parsedCode = parsedDoc.querySelector("code");
-          if (parsedCode) {
-            codeEl.textContent = "";
-            while (parsedCode.firstChild) codeEl.appendChild(parsedCode.firstChild);
+          if (!this._hlCache) this._hlCache = new Map();
+          const hlKey = `${rawText.length}:${rawText.slice(0, 64)}:${rawText.slice(-64)}`;
+          let highlighted = this._hlCache.get(hlKey);
+          if (!highlighted) {
+            highlighted = ns.highlightCode(rawText);
+            if (this._hlCache.size > 32) {
+              const firstKey = this._hlCache.keys().next().value;
+              this._hlCache.delete(firstKey);
+            }
+            this._hlCache.set(hlKey, highlighted);
           }
+          const tpl = document.createElement("template");
+          tpl.innerHTML = highlighted;
+          codeEl.textContent = "";
+          codeEl.appendChild(tpl.content);
         }
 
         pre.parentNode.insertBefore(wrap, pre);
@@ -3207,6 +3213,13 @@
 
     async loadPollCard(card, voteId, force = false) {
       if (!card || !voteId) return;
+      if (!force && ns.api.getCachedVote) {
+        const cached = ns.api.getCachedVote(voteId);
+        if (cached) {
+          this.renderPollCard(card, cached);
+          return;
+        }
+      }
       card.innerHTML = `<div class="nsc-poll-loading"><span>正在加载投票 #${voteId}...</span></div>`;
       try {
         const info = await ns.api.fetchVoteInfo(voteId, force);
@@ -3242,7 +3255,7 @@
       tags.push(`<span class="nsc-poll-tag">${info.multiple ? (info.maxChoices > 1 && info.maxChoices < info.items.length ? `多选(最多${info.maxChoices})` : "多选") : "单选"}</span>`);
       if (info.isPublic === true) tags.push(`<span class="nsc-poll-tag">公开</span>`);
       else if (info.isPublic === false) tags.push(`<span class="nsc-poll-tag">匿名</span>`);
-      if (info.hasVoted) tags.push(`<span class="nsc-poll-tag is-voted">已投</span>`);
+      if (info.hasVoted) tags.push(`<span class="nsc-poll-tag is-voted"${info._rawKeys ? ` title="字段: ${esc(info._rawKeys)}"` : ""}>已投</span>`);
       if (info.locked) tags.push(`<span class="nsc-poll-tag is-locked">已结束</span>`);
 
       const optsHtml = info.items.length
@@ -3277,6 +3290,7 @@
       if (info.showResults && info.totalVotes >= 0) footParts.push(`共 ${info.totalVotes} 票`);
       if (info.voterCount > 0) footParts.push(`${info.voterCount} 人参与`);
       if (!signedIn && !info.locked) footParts.push("登录后可投票");
+      else if (info.pendingSync) footParts.push("已提交，等待票数同步");
       else if (canVote && !info.showResults) footParts.push("投票后查看结果");
       if (info.deadline) footParts.push(`截止 ${esc(info.deadline.slice(0, 16).replace("T", " "))}`);
 
@@ -3342,6 +3356,15 @@
         this.toast("投票成功", "ok");
         if (updated && updated.items && updated.items.length) {
           this.renderPollCard(card, updated);
+          if (updated.pendingSync) {
+            setTimeout(() => {
+              if (card.isConnected) {
+                ns.api.fetchVoteInfo(voteId, true).then((fresh) => {
+                  if (card.isConnected) this.renderPollCard(card, fresh);
+                }).catch(() => {});
+              }
+            }, 1200);
+          }
         } else {
           await this.loadPollCard(card, voteId, true);
         }

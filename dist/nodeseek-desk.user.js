@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NodeSeek Desk
 // @namespace    https://github.com/fengbule/nodeseek-desk
-// @version      2.4.2
+// @version      2.4.3
 // @description  NodeSeek Desk — 极简三栏工作台：全板块（含内版/推广/生活）、无缝加载、发帖编辑预览与 Markdown 工具栏、NodeImage 自动粘贴传图、原生表情短代码、主楼/楼层加鸡腿、自动签到、过滤拉黑、个人主页与收藏正文搜索，支持一键切回原站。
 // @author       fengbule
 // @license      MIT
@@ -459,7 +459,7 @@
   const ns = (__nsc_scope = __nsc_scope || {});
 
   ns.BASE_URL = "https://www.nodeseek.com";
-  ns.APP_VERSION = "2.4.2";
+  ns.APP_VERSION = "2.4.3";
   ns.RSS_URL = "https://rss.nodeseek.com/";
   ns.NODEIMAGE_UPLOAD_URL = "https://api.nodeimage.com/api/upload";
   ns.NODEIMAGE_APIKEY_URL = "https://api.nodeimage.com/api/user/api-key";
@@ -1889,6 +1889,8 @@
 
   const rssCache = { at: 0, data: null };
   const voteCache = new Map();
+  const voteInflight = new Map();
+  const optimisticVotes = new Map();
 
   async function computeDynamicSign(method, urlStr, bodyStr = "") {
     try {
@@ -1903,8 +1905,72 @@
     }
   }
 
+  function extractVotedIdSet(src, top) {
+    const set = new Set();
+    const candidates = [
+      src.votedItemIds, src.voted_item_ids, src.votedIds, src.voted_ids,
+      src.myVote, src.my_vote, src.myVotes, src.my_votes,
+      src.userVote, src.user_vote, src.userVotes, src.user_votes,
+      src.selected, src.selectedIds, src.selected_ids,
+      src.myChoice, src.my_choice, src.userChoices, src.user_choices,
+      src.voted,
+      top && top.votedItemIds, top && top.voted_item_ids, top && top.votedIds, top && top.voted_ids,
+      top && top.myVote, top && top.my_vote, top && top.myVotes, top && top.my_votes,
+      top && top.userVote, top && top.user_vote, top && top.selected, top && top.selectedIds
+    ];
+    for (const c of candidates) {
+      if (c === null || c === undefined || typeof c === "boolean") continue;
+      if (typeof c === "number" && c > 0) set.add(c);
+      else if (typeof c === "string" && /^\d+$/.test(c.trim())) set.add(Number(c.trim()));
+      else if (Array.isArray(c)) {
+        for (const v of c) {
+          if (typeof v === "number" && v > 0) set.add(v);
+          else if (typeof v === "string" && /^\d+$/.test(v.trim())) set.add(Number(v.trim()));
+          else if (v && typeof v === "object") {
+            const vid = Number(v.id ?? v.item_id ?? v.itemId ?? v.option_id ?? v.optionId ?? 0);
+            if (vid > 0) set.add(vid);
+          }
+        }
+      }
+    }
+    return set;
+  }
+
+  function extractCountsMap(src, top) {
+    const map = new Map();
+    const sources = [
+      src.counts, src.result, src.results, src.stats, src.stat, src.voteCounts, src.vote_counts,
+      top && top.counts, top && top.result, top && top.results, top && top.stats
+    ];
+    for (const s of sources) {
+      if (!s) continue;
+      if (Array.isArray(s)) {
+        for (const entry of s) {
+          if (entry && typeof entry === "object") {
+            const id = Number(entry.id ?? entry.item_id ?? entry.itemId ?? entry.option_id ?? entry.optionId ?? 0);
+            const cnt = entry.count ?? entry.votes ?? entry.vote_count ?? entry.voteCount ?? entry.num ?? entry.total;
+            if (id > 0 && cnt !== null && cnt !== undefined && cnt !== "" && Number.isFinite(Number(cnt))) {
+              map.set(id, Number(cnt));
+            }
+          }
+        }
+      } else if (typeof s === "object") {
+        for (const [k, v] of Object.entries(s)) {
+          if (/^\d+$/.test(k) && v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v))) {
+            map.set(Number(k), Number(v));
+          }
+        }
+      }
+    }
+    return map;
+  }
+
   function normalizeVoteInfo(voteId, raw) {
-    const src = (raw && (raw.data || raw.vote || raw.info)) || raw || {};
+    const top = raw && typeof raw === "object" ? raw : {};
+    const src = (top.data && typeof top.data === "object" ? top.data : null) ||
+      (top.vote && typeof top.vote === "object" ? top.vote : null) ||
+      (top.info && typeof top.info === "object" ? top.info : null) ||
+      top;
     const rawItems = Array.isArray(src.items)
       ? src.items
       : Array.isArray(src.options)
@@ -1912,25 +1978,62 @@
       : Array.isArray(src.choices)
       ? src.choices
       : [];
+    const votedIdSet = extractVotedIdSet(src, top);
+    const countsMap = extractCountsMap(src, top);
     const items = rawItems.map((it, idx) => {
-      const rawCount = it.count ?? it.votes ?? it.vote_count ?? it.voteCount;
-      const count = rawCount === null || rawCount === undefined || rawCount === "" ? -1 : Number(rawCount);
+      const id = Number(it.id ?? it.item_id ?? it.itemId ?? it.option_id ?? it.optionId ?? idx + 1);
+      const rawCount =
+        it.count ?? it.votes ?? it.vote_count ?? it.voteCount ?? it.num ?? it.vote_num ?? it.voteNum ?? it.total ?? it.c;
+      const mapCount = countsMap.has(id) ? countsMap.get(id) : undefined;
+      const countVal = rawCount !== null && rawCount !== undefined && rawCount !== "" ? Number(rawCount) : mapCount;
+      const count = countVal === undefined || !Number.isFinite(Number(countVal)) ? -1 : Number(countVal);
+      const itemVoted = Boolean(
+        it.voted || it.isVoted || it.is_voted || it.selected || it.my_vote || it.myVote || votedIdSet.has(id)
+      );
       return {
-        id: Number(it.id ?? it.item_id ?? it.itemId ?? it.option_id ?? it.optionId ?? idx + 1),
+        id,
         text: String(it.text ?? it.title ?? it.content ?? it.label ?? it.name ?? `选项 ${idx + 1}`).trim(),
-        count: Number.isFinite(count) ? count : -1,
-        voted: Boolean(it.voted || it.isVoted || it.is_voted || it.selected || it.my_vote)
+        count,
+        voted: itemVoted
       };
     });
-    const maxChoicesRaw = Number(src.max_choices ?? src.maxChoices ?? 0);
-    const multiple = Boolean(src.multiple || src.isMultiple || src.is_multiple || src.multi || maxChoicesRaw > 1);
-    const locked = Boolean(
-      src.locked || src.isLocked || src.is_locked || src.closed || src.ended || src.status === "locked" || src.status === "closed"
+    const maxChoicesRaw = Number(src.max_choices ?? src.maxChoices ?? top.max_choices ?? top.maxChoices ?? 0);
+    const multiple = Boolean(
+      src.multiple || src.isMultiple || src.is_multiple || src.multi ||
+      top.multiple || top.isMultiple || maxChoicesRaw > 1
     );
-    const hasVoted = Boolean(src.hasVoted || src.has_voted || src.voted || items.some((it) => it.voted));
+    const locked = Boolean(
+      src.locked || src.isLocked || src.is_locked || src.closed || src.ended ||
+      src.status === "locked" || src.status === "closed" ||
+      top.locked || top.closed
+    );
+    const boolFlag = (v) => v === true || v === 1 || v === "1" || v === "true";
+    let hasVoted = Boolean(
+      boolFlag(src.hasVoted) || boolFlag(src.has_voted) ||
+      boolFlag(src.userVoted) || boolFlag(src.user_voted) ||
+      boolFlag(src.isVoted) || boolFlag(src.is_voted) ||
+      src.voted === true || src.voted === 1 ||
+      boolFlag(top.hasVoted) || boolFlag(top.has_voted) ||
+      boolFlag(top.userVoted) || boolFlag(top.user_voted) ||
+      top.voted === true || top.voted === 1 ||
+      votedIdSet.size > 0 ||
+      items.some((it) => it.voted)
+    );
+    const opt = optimisticVotes.get(Number(voteId));
+    let pendingSync = false;
+    if (hasVoted) {
+      if (opt && Date.now() - opt.at < 300000) optimisticVotes.delete(Number(voteId));
+    } else if (opt && Date.now() - opt.at < 120000) {
+      hasVoted = true;
+      pendingSync = true;
+      const optSet = new Set(opt.ids);
+      items.forEach((it) => {
+        if (optSet.has(it.id)) it.voted = true;
+      });
+    }
     const hasCounts = items.some((it) => it.count >= 0);
     const totalFromItems = hasCounts ? items.reduce((s, it) => s + Math.max(0, it.count), 0) : -1;
-    const rawTotal = src.totalVotes ?? src.total_votes ?? src.total;
+    const rawTotal = src.totalVotes ?? src.total_votes ?? src.total ?? top.totalVotes ?? top.total;
     const totalVotes =
       rawTotal !== null && rawTotal !== undefined && rawTotal !== "" && Number.isFinite(Number(rawTotal))
         ? Number(rawTotal)
@@ -1946,27 +2049,31 @@
       isPublic: rawPublic === undefined ? null : Boolean(rawPublic),
       locked,
       hasVoted,
-      showResults: Boolean(hasVoted || locked || hasCounts),
+      pendingSync: Boolean(pendingSync && !hasCounts),
+      showResults: Boolean(hasCounts || locked),
       totalVotes,
       voterCount,
-      deadline: String(src.expired_at || src.expiredAt || src.end_time || src.endTime || src.deadline || "").trim()
+      deadline: String(src.expired_at || src.expiredAt || src.end_time || src.endTime || src.deadline || "").trim(),
+      _rawKeys: Object.keys(src).slice(0, 14).join(",")
     };
   }
 
-  async function signedVoteFetch(method, path, bodyObj = null) {
-    const fullUrl = `${ns.BASE_URL}${path}`;
+  async function signedVoteFetch(method, path, bodyObj = null, bustCache = false) {
+    const reqPath = bustCache ? `${path}${path.includes("?") ? "&" : "?"}_=${Date.now()}` : path;
     const bodyStr = bodyObj !== null ? JSON.stringify(bodyObj) : "";
-    const runOnce = async (signTarget) => {
+    const runOnce = async (targetPath, signWithFullUrl) => {
+      const fullUrl = `${ns.BASE_URL}${targetPath}`;
       const headers = {
         Accept: "application/json, text/plain, */*",
         "X-Requested-With": "XMLHttpRequest"
       };
       if (bodyObj !== null) headers["Content-Type"] = "application/json";
-      const sign = await computeDynamicSign(method, signTarget, bodyStr);
+      const sign = await computeDynamicSign(method, signWithFullUrl ? fullUrl : targetPath, bodyStr);
       if (sign) headers["x-dynamic-sign"] = sign;
       const resp = await fetch(fullUrl, {
         method,
         credentials: "same-origin",
+        cache: "no-store",
         headers,
         body: bodyObj !== null ? bodyStr : undefined
       });
@@ -1982,20 +2089,47 @@
       return { resp, json };
     };
 
-    let { resp, json } = await runOnce(fullUrl);
-    const errMsg = String((json && json.message) || "");
+    let { resp, json } = await runOnce(reqPath, true);
+    if (!resp.ok && bustCache && (resp.status === 400 || resp.status === 404)) {
+      ({ resp, json } = await runOnce(path, true));
+    }
+    const errMsg = String((json && (json.message || json.msg || json.error)) || "");
     if (!resp.ok && (resp.status === 400 || resp.status === 403) && /sign/i.test(errMsg)) {
-      ({ resp, json } = await runOnce(path));
+      ({ resp, json } = await runOnce(reqPath, false));
     }
     if (!resp.ok) {
-      const err = new Error((json && json.message) || `投票请求失败 (HTTP ${resp.status})`);
+      const err = new Error(errMsg || `投票请求失败 (HTTP ${resp.status})`);
       err.status = resp.status;
       throw err;
     }
-    if (json && json.success === false) {
-      throw new Error(json.message || "投票操作失败");
+    if (json && (json.success === false || json.ok === false)) {
+      throw new Error(errMsg || "投票操作失败");
     }
     return json;
+  }
+
+  function warmPollsFromPost(post) {
+    if (!post) return;
+    const found = new Set();
+    const scan = (str) => {
+      if (!str || found.size >= 5) return;
+      const re = /nsapp:\/\/vote\?id=(\d+)/gi;
+      let m;
+      while ((m = re.exec(str)) !== null) {
+        found.add(Number(m[1]));
+        if (found.size >= 5) return;
+      }
+    };
+    scan(post.contentHTML || "");
+    if (Array.isArray(post.comments)) {
+      for (const c of post.comments) {
+        scan(c.contentHTML || "");
+        if (found.size >= 5) break;
+      }
+    }
+    for (const vid of found) {
+      ns.api.fetchVoteInfo(vid, false).catch(() => {});
+    }
   }
 
   ns.api = {
@@ -2003,6 +2137,12 @@
     parseFeedDocument,
     parsePostDocument,
     normalizeVoteInfo,
+
+    getCachedVote(voteId) {
+      const cached = voteCache.get(Number(voteId || 0));
+      if (cached && Date.now() - cached.at < 60000) return cached.data;
+      return null;
+    },
 
     invalidateVote(voteId) {
       if (voteId === undefined || voteId === null) voteCache.clear();
@@ -2012,29 +2152,48 @@
     async fetchVoteInfo(voteId, force = false) {
       const id = Number(voteId || 0);
       if (!id) throw new Error("无效的投票 ID");
-      const cached = voteCache.get(id);
-      if (!force && cached && Date.now() - cached.at < 20000) return cached.data;
-      const raw = await signedVoteFetch("GET", `/api/vote/info/${id}`, null);
-      const data = normalizeVoteInfo(id, raw);
-      if (voteCache.size > 40) {
-        const firstKey = voteCache.keys().next().value;
-        voteCache.delete(firstKey);
+      if (!force) {
+        const cached = this.getCachedVote(id);
+        if (cached) return cached;
+        if (voteInflight.has(id)) return await voteInflight.get(id);
       }
-      voteCache.set(id, { at: Date.now(), data });
-      return data;
+      const task = (async () => {
+        const raw = await signedVoteFetch("GET", `/api/vote/info/${id}`, null, force);
+        const data = normalizeVoteInfo(id, raw);
+        if (voteCache.size > 60) {
+          const firstKey = voteCache.keys().next().value;
+          voteCache.delete(firstKey);
+        }
+        voteCache.set(id, { at: Date.now(), data });
+        return data;
+      })();
+      if (!force) {
+        voteInflight.set(id, task);
+        task.finally(() => voteInflight.delete(id));
+      }
+      return await task;
     },
 
     async submitVote(voteId, itemIds) {
       const id = Number(voteId || 0);
       const ids = (Array.isArray(itemIds) ? itemIds : [itemIds]).map(Number).filter((n) => n > 0);
       if (!id || !ids.length) throw new Error("请先选择投票选项");
-      const raw = await signedVoteFetch("POST", "/api/vote/voteforitem", { ids });
+      const raw = await signedVoteFetch("POST", "/api/vote/voteforitem", { ids }, false);
+      optimisticVotes.set(id, { ids, at: Date.now() });
       voteCache.delete(id);
+
+      // Fast path: if POST already returned updated items with counts, render immediately (1 RTT)
+      const direct = normalizeVoteInfo(id, raw);
+      if (direct.items.length && direct.showResults) {
+        voteCache.set(id, { at: Date.now(), data: direct });
+        return direct;
+      }
+
+      // Otherwise re-fetch with cache-busting so we immediately get fresh counts
       try {
         return await this.fetchVoteInfo(id, true);
       } catch (_) {
-        const fallback = normalizeVoteInfo(id, raw);
-        return fallback.items.length ? fallback : null;
+        return direct.items.length ? direct : null;
       }
     },
 
@@ -2137,6 +2296,7 @@
             this._postCache.delete(first);
           }
           this._postCache.set(key, { at: Date.now(), data: parsed });
+          warmPollsFromPost(parsed);
           return parsed;
         } catch (err) {
           const rss = await this.fetchRSS();
@@ -5328,7 +5488,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       this._prefetchTimer = setTimeout(() => {
         this._lastPrefetchId = id;
         ns.api.prefetchPost(id, Number(item.dataset.page || 1));
-      }, 85);
+      }, 50);
     }
 
     handlePointerOut(e) {
@@ -7178,20 +7338,26 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
             }
             this._ansiCache.set(cacheKey, rendered);
           }
-          const parsedDoc = new DOMParser().parseFromString(`<pre><code>${rendered}</code></pre>`, "text/html");
-          const parsedCode = parsedDoc.querySelector("code");
-          if (parsedCode) {
-            codeEl.textContent = "";
-            while (parsedCode.firstChild) codeEl.appendChild(parsedCode.firstChild);
-          }
+          const tpl = document.createElement("template");
+          tpl.innerHTML = rendered;
+          codeEl.textContent = "";
+          codeEl.appendChild(tpl.content);
         } else if (!isAnsi && ns.highlightCode && codeEl && rawText.length > 0 && rawText.length < 24000) {
-          const highlighted = ns.highlightCode(rawText);
-          const parsedDoc = new DOMParser().parseFromString(`<pre><code>${highlighted}</code></pre>`, "text/html");
-          const parsedCode = parsedDoc.querySelector("code");
-          if (parsedCode) {
-            codeEl.textContent = "";
-            while (parsedCode.firstChild) codeEl.appendChild(parsedCode.firstChild);
+          if (!this._hlCache) this._hlCache = new Map();
+          const hlKey = `${rawText.length}:${rawText.slice(0, 64)}:${rawText.slice(-64)}`;
+          let highlighted = this._hlCache.get(hlKey);
+          if (!highlighted) {
+            highlighted = ns.highlightCode(rawText);
+            if (this._hlCache.size > 32) {
+              const firstKey = this._hlCache.keys().next().value;
+              this._hlCache.delete(firstKey);
+            }
+            this._hlCache.set(hlKey, highlighted);
           }
+          const tpl = document.createElement("template");
+          tpl.innerHTML = highlighted;
+          codeEl.textContent = "";
+          codeEl.appendChild(tpl.content);
         }
 
         pre.parentNode.insertBefore(wrap, pre);
@@ -7351,6 +7517,13 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
 
     async loadPollCard(card, voteId, force = false) {
       if (!card || !voteId) return;
+      if (!force && ns.api.getCachedVote) {
+        const cached = ns.api.getCachedVote(voteId);
+        if (cached) {
+          this.renderPollCard(card, cached);
+          return;
+        }
+      }
       card.innerHTML = `<div class="nsc-poll-loading"><span>正在加载投票 #${voteId}...</span></div>`;
       try {
         const info = await ns.api.fetchVoteInfo(voteId, force);
@@ -7386,7 +7559,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       tags.push(`<span class="nsc-poll-tag">${info.multiple ? (info.maxChoices > 1 && info.maxChoices < info.items.length ? `多选(最多${info.maxChoices})` : "多选") : "单选"}</span>`);
       if (info.isPublic === true) tags.push(`<span class="nsc-poll-tag">公开</span>`);
       else if (info.isPublic === false) tags.push(`<span class="nsc-poll-tag">匿名</span>`);
-      if (info.hasVoted) tags.push(`<span class="nsc-poll-tag is-voted">已投</span>`);
+      if (info.hasVoted) tags.push(`<span class="nsc-poll-tag is-voted"${info._rawKeys ? ` title="字段: ${esc(info._rawKeys)}"` : ""}>已投</span>`);
       if (info.locked) tags.push(`<span class="nsc-poll-tag is-locked">已结束</span>`);
 
       const optsHtml = info.items.length
@@ -7421,6 +7594,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       if (info.showResults && info.totalVotes >= 0) footParts.push(`共 ${info.totalVotes} 票`);
       if (info.voterCount > 0) footParts.push(`${info.voterCount} 人参与`);
       if (!signedIn && !info.locked) footParts.push("登录后可投票");
+      else if (info.pendingSync) footParts.push("已提交，等待票数同步");
       else if (canVote && !info.showResults) footParts.push("投票后查看结果");
       if (info.deadline) footParts.push(`截止 ${esc(info.deadline.slice(0, 16).replace("T", " "))}`);
 
@@ -7486,6 +7660,15 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         this.toast("投票成功", "ok");
         if (updated && updated.items && updated.items.length) {
           this.renderPollCard(card, updated);
+          if (updated.pendingSync) {
+            setTimeout(() => {
+              if (card.isConnected) {
+                ns.api.fetchVoteInfo(voteId, true).then((fresh) => {
+                  if (card.isConnected) this.renderPollCard(card, fresh);
+                }).catch(() => {});
+              }
+            }, 1200);
+          }
         } else {
           await this.loadPollCard(card, voteId, true);
         }
