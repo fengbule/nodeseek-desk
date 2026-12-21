@@ -23,6 +23,38 @@
       .replace(/'/g, "&#39;");
   }
 
+  const NO_REFERRER_IMAGE_HOSTS = [
+    "sinaimg.cn",
+    "hdslb.com",
+    "bilibili.com",
+    "biliimg.com",
+    "imgur.com",
+    "qpic.cn",
+    "gtimg.cn",
+    "pximg.net",
+    "xhscdn.com",
+    "doubanio.com",
+    "tieba.baidu.com",
+    "byteimg.com",
+    "alicdn.com"
+  ];
+
+  // Use no-referrer only for CDNs that block NodeSeek Referer; default personal & anti-hotlink hosts to "origin"
+  function resolveImageReferrerPolicy(rawSrc) {
+    const val = String(rawSrc || "").trim();
+    if (!val || val.startsWith("data:") || val.startsWith("blob:")) return "no-referrer";
+    try {
+      const host = new URL(val, ns.BASE_URL).hostname.toLowerCase();
+      if (NO_REFERRER_IMAGE_HOSTS.some((d) => host === d || host.endsWith("." + d))) {
+        return "no-referrer";
+      }
+      return "origin";
+    } catch (_) {
+      return "origin";
+    }
+  }
+  ns.resolveImageReferrerPolicy = resolveImageReferrerPolicy;
+
   function safeURL(raw, allowRelative = true) {
     const val = String(raw || "").trim();
     if (!val) return "";
@@ -100,7 +132,7 @@
       if (!src) return null;
       el.setAttribute("src", src);
       el.setAttribute("loading", "lazy");
-      el.setAttribute("referrerpolicy", "no-referrer");
+      el.setAttribute("referrerpolicy", resolveImageReferrerPolicy(src));
       const alt = node.getAttribute("alt");
       if (alt) el.setAttribute("alt", alt.slice(0, 120));
       const rawCls = (node.getAttribute("class") || "").toLowerCase();
@@ -175,7 +207,8 @@
     text = text.replace(/^&gt; ?(.+)$/gm, "<blockquote>$1</blockquote>");
     text = text.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) => {
       const isSticker = /\/static\/image\/sticker\/|\/sticker\//i.test(url) || /^sticker/i.test(alt);
-      return `<img src="${url}" alt="${alt}"${isSticker ? ' class="sticker"' : ""} loading="lazy" referrerpolicy="no-referrer">`;
+      const refPol = resolveImageReferrerPolicy(url);
+      return `<img src="${url}" alt="${alt}"${isSticker ? ' class="sticker"' : ""} loading="lazy" referrerpolicy="${refPol}">`;
     });
     // Render native NodeSeek sticker shortcodes (:ac01:, :xhj001:, :yct001:) inline in previews
     text = text.replace(/:((?:ac|xhj|yct)\d{2,3}):/gi, (_, code) => {

@@ -32,6 +32,18 @@
 - **自动化与效率工具**：
   - 每日后台自动签到（双段切换：`固定 +5` / `随机`）+ 签到日志；
   - 关键词屏蔽（折叠/隐藏）、高亮、用户拉黑、特别关注备注、浏览历史、配置 JSON 导入/导出；
+  - **交易与社区工具**（可按需在设置中单独开关）：
+    - **出🐔模板**：单机/多机表单、文本/表格双格式、剩余价值 + 实时汇率换算、交易标签、TG 记忆、重新编辑自动还原、本地 Canvas 剩余价值卡片（支持下载 PNG 或上传至 NodeImage）；
+    - **收🐔模板**：轻量收购帖表单、6 种收购方式、交易标签与标题字段自选；
+    - **价值计算器**：独立剩余价值 & 32 币种实时汇率换算（`open.er-api.com`，6 小时本地缓存）；
+    - **交易状态切换**：自己发布的交易帖 `#0` 楼旁一键标记「已出 / 不出了 / 已收 / 不收了」；
+    - **抽奖配置 & 跟踪**：发帖插入官方开奖模板并自动补全开奖链接、跟踪发起/参与的抽奖、到点一键改标题 `【已开奖】` 并 `@` 中奖人；
+    - **我的回复标记**：列表页标记「已回」，帖子页显示自己的回复楼层直达；
+    - **呼叫管理**：编辑器内快捷 `@admin` 下拉菜单；
+  - **智能图床防盗链**：仅对已知拦截来源的 CDN 使用 `no-referrer`，个人图床与防盗链图床默认使用 `origin`，加载失败自动切换策略重试一次；
+  - 内嵌 `nsapp://vote?id=...` 交互式投票卡片（对齐原站 `vote_item_id` 与 `x-dynamic-sign` 契约）；
+  - 私信/系统通知 Markdown 链接渲染与一键跳转原帖楼层；
+  - 自动解包 `/jump?to=...` 外链并跳过 `/jump` 页面接管；
   - NQ / 评测报告 16/256/TrueColor ANSI 彩色合并渲染与折叠 + 轻量代码高亮；
   - RSS 关键词蹲鸡桌面通知。
 
@@ -64,10 +76,19 @@ node scripts/build.mjs
 - `dist/chrome/`（Chrome MV3 解压扩展）
 - `dist/firefox/`（Firefox MV3 扩展）
 
+## 致谢与参考来源
+
+- **[ruoqianfengshao/nodeseek-issue-template](https://github.com/ruoqianfengshao/nodeseek-issue-template)**（作者：`vico`）
+  - 本项目参考并适配了其中的：出🐔模板、收🐔模板、剩余价值与 32 币种实时汇率计算器、交易状态一键切换、抽奖配置与跟踪、我的回复标记及呼叫管理功能。未接入其外部共享配置 Worker 接口（`nsit-machine-catalog`）。
+- **[Nodeseek Pro](https://greasyfork.org/zh-CN/scripts/567109-nodeseek-pro)**
+  - 部分论坛交互增强思路（快捷回复、等级标记、阅读历史、Callout 等）参考自此脚本。
+- **[NodeImage](https://www.nodeimage.com)**
+  - 粘贴/拖拽图片自动上传服务接入。
+
 ## 隐私与安全声明
 
-- 仅在 `https://www.nodeseek.com/*` 生效，所有偏好、草稿、黑名单、备注、历史记录及可选的 NodeImage API Key 均保存在用户浏览器本地。
-- 脚本源码无混淆、无压缩、无远程脚本加载；仅在用户主动触发相关功能时请求 `rss.nodeseek.com`、`api.nodeimage.com`、`www.nodeimage.com`。
+- 仅在 `https://www.nodeseek.com/*` 生效，所有偏好、草稿、黑名单、备注、历史记录、抽奖/回复记录及可选的 NodeImage API Key 均保存在用户浏览器本地。
+- 脚本源码无混淆、无压缩、无远程脚本加载；仅在用户主动触发相关功能时请求 `rss.nodeseek.com`、`api.nodeimage.com`、`www.nodeimage.com` 及 `open.er-api.com`（汇率换算）。
 - 不会绕过登录、权限校验或 Cloudflare 验证。
 
 ## 开源协议

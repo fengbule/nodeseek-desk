@@ -40,7 +40,7 @@
   const ns = (globalThis.NSCodex = globalThis.NSCodex || {});
 
   ns.BASE_URL = "https://www.nodeseek.com";
-  ns.APP_VERSION = "2.4.7";
+  ns.APP_VERSION = "2.5.0";
   ns.RSS_URL = "https://rss.nodeseek.com/";
   ns.NODEIMAGE_UPLOAD_URL = "https://api.nodeimage.com/api/upload";
   ns.NODEIMAGE_APIKEY_URL = "https://api.nodeimage.com/api/user/api-key";
@@ -137,7 +137,13 @@
     blacklist: [], // [{ uid, name, time }]
     friends: [], // [{ uid, name, note, time }]
     watchKeywords: "",
-    watchEnabled: false
+    watchEnabled: false,
+    enableTradeTemplates: true,
+    enableCalculator: true,
+    enableLuckyTools: true,
+    enableAdminCall: true,
+    enableTradeStatus: true,
+    enableRepliedBadge: true
   };
 })();
 

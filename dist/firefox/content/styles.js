@@ -1656,5 +1656,168 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
   flex-shrink: 0;
 }
 .nsc-dm-quick-jump:hover { background: var(--accent-soft); border-color: var(--accent); }
+
+/* =========================
+   v2.5.0 Trade Templates, Calc, Lucky Draw, Status & Replied
+   (Inspired by github.com/ruoqianfengshao/nodeseek-issue-template)
+   ========================= */
+.nsc-tpl-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.nsc-tpl-tabs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.nsc-tpl-tab {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  color: var(--fg-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.nsc-tpl-tab:hover { background: var(--bg-hover); color: var(--fg); }
+.nsc-tpl-tab.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.nsc-tpl-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.nsc-tpl-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.nsc-tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.nsc-tag-chip {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  color: var(--fg-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.nsc-tag-chip:hover { background: var(--bg-hover); color: var(--fg); }
+.nsc-tag-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 500; }
+.nsc-rv-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  margin: 8px 0 12px;
+}
+.nsc-rv-val {
+  font-family: var(--mono);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--accent);
+}
+.nsc-trade-status-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+}
+.nsc-replied-pill {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.nsc-my-replies-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 7px 11px;
+  margin: 12px 0 4px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-size: 12px;
+  color: var(--fg-secondary);
+}
+.nsc-lucky-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  margin-bottom: 8px;
+}
+.nsc-lucky-card.is-due { border-color: var(--accent); }
+.nsc-credit-box {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--fg-muted);
+}
+.nsc-credit-box a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.nsc-title-field-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.nsc-title-field-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  color: var(--fg-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.nsc-title-field-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.nsc-card-preview-img { width: 100%; border-radius: 10px; border: 1px solid var(--border); margin-top: 8px; }
+.nsc-calc-rate-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+.nsc-calc-rate-card {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.nsc-calc-rate-card small { display: block; color: var(--fg-muted); font-size: 10px; margin-bottom: 2px; }
+@media (max-width: 640px) {
+  .nsc-tpl-grid.cols-2 { grid-template-columns: 1fr; }
+}
 `;
 })();

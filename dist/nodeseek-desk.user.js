@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         NodeSeek Desk
 // @namespace    https://github.com/fengbule/nodeseek-desk
-// @version      2.4.7
-// @description  NodeSeek Desk — 极简三栏工作台：全板块（含内版/推广/生活）、无缝加载、发帖编辑预览与 Markdown 工具栏、NodeImage 自动粘贴传图、原生表情短代码、主楼/楼层加鸡腿、自动签到、过滤拉黑、个人主页与收藏正文搜索，支持一键切回原站。
+// @version      2.5.0
+// @description  NodeSeek Desk — 极简三栏工作台：全板块、出/收鸡模板、价值计算器、抽奖配置与跟踪、交易状态、我的回复标记、呼叫管理、投票卡片、私信直达、NodeImage 自动传图、智能图床防盗链、原生表情、加鸡腿、自动签到与过滤拉黑。
 // @author       fengbule
 // @license      MIT
 // @homepageURL  https://github.com/fengbule/nodeseek-desk
@@ -19,6 +19,12 @@
 // @connect      api.nodeimage.com
 // @connect      www.nodeimage.com
 // ==/UserScript==
+/*
+ * Credits / 致谢与参考来源:
+ * - NodeSeek Issue Templates (by vico): https://github.com/ruoqianfengshao/nodeseek-issue-template
+ *   (参考融入：出/收鸡模板、剩余价值与汇率计算器、交易状态切换、抽奖配置与跟踪、我的回复标记、呼叫管理)
+ * - Nodeseek Pro: https://greasyfork.org/scripts/567109
+ */
 
 (() => {
   "use strict";
@@ -459,7 +465,7 @@
   const ns = (__nsc_scope = __nsc_scope || {});
 
   ns.BASE_URL = "https://www.nodeseek.com";
-  ns.APP_VERSION = "2.4.7";
+  ns.APP_VERSION = "2.5.0";
   ns.RSS_URL = "https://rss.nodeseek.com/";
   ns.NODEIMAGE_UPLOAD_URL = "https://api.nodeimage.com/api/upload";
   ns.NODEIMAGE_APIKEY_URL = "https://api.nodeimage.com/api/user/api-key";
@@ -556,7 +562,13 @@
     blacklist: [], // [{ uid, name, time }]
     friends: [], // [{ uid, name, note, time }]
     watchKeywords: "",
-    watchEnabled: false
+    watchEnabled: false,
+    enableTradeTemplates: true,
+    enableCalculator: true,
+    enableLuckyTools: true,
+    enableAdminCall: true,
+    enableTradeStatus: true,
+    enableRepliedBadge: true
   };
 })();
 
@@ -866,6 +878,38 @@
       .replace(/'/g, "&#39;");
   }
 
+  const NO_REFERRER_IMAGE_HOSTS = [
+    "sinaimg.cn",
+    "hdslb.com",
+    "bilibili.com",
+    "biliimg.com",
+    "imgur.com",
+    "qpic.cn",
+    "gtimg.cn",
+    "pximg.net",
+    "xhscdn.com",
+    "doubanio.com",
+    "tieba.baidu.com",
+    "byteimg.com",
+    "alicdn.com"
+  ];
+
+  // Use no-referrer only for CDNs that block NodeSeek Referer; default personal & anti-hotlink hosts to "origin"
+  function resolveImageReferrerPolicy(rawSrc) {
+    const val = String(rawSrc || "").trim();
+    if (!val || val.startsWith("data:") || val.startsWith("blob:")) return "no-referrer";
+    try {
+      const host = new URL(val, ns.BASE_URL).hostname.toLowerCase();
+      if (NO_REFERRER_IMAGE_HOSTS.some((d) => host === d || host.endsWith("." + d))) {
+        return "no-referrer";
+      }
+      return "origin";
+    } catch (_) {
+      return "origin";
+    }
+  }
+  ns.resolveImageReferrerPolicy = resolveImageReferrerPolicy;
+
   function safeURL(raw, allowRelative = true) {
     const val = String(raw || "").trim();
     if (!val) return "";
@@ -943,7 +987,7 @@
       if (!src) return null;
       el.setAttribute("src", src);
       el.setAttribute("loading", "lazy");
-      el.setAttribute("referrerpolicy", "no-referrer");
+      el.setAttribute("referrerpolicy", resolveImageReferrerPolicy(src));
       const alt = node.getAttribute("alt");
       if (alt) el.setAttribute("alt", alt.slice(0, 120));
       const rawCls = (node.getAttribute("class") || "").toLowerCase();
@@ -1018,7 +1062,8 @@
     text = text.replace(/^&gt; ?(.+)$/gm, "<blockquote>$1</blockquote>");
     text = text.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt, url) => {
       const isSticker = /\/static\/image\/sticker\/|\/sticker\//i.test(url) || /^sticker/i.test(alt);
-      return `<img src="${url}" alt="${alt}"${isSticker ? ' class="sticker"' : ""} loading="lazy" referrerpolicy="no-referrer">`;
+      const refPol = resolveImageReferrerPolicy(url);
+      return `<img src="${url}" alt="${alt}"${isSticker ? ' class="sticker"' : ""} loading="lazy" referrerpolicy="${refPol}">`;
     });
     // Render native NodeSeek sticker shortcodes (:ac01:, :xhj001:, :yct001:) inline in previews
     text = text.replace(/:((?:ac|xhj|yct)\d{2,3}):/gi, (_, code) => {
@@ -2732,6 +2777,854 @@
 })();
 
 
+/* --- content/trade-tools.js --- */
+/*
+ * NodeSeek Desk — Trade Templates, Value Calculator, Lucky Draw, Trade Status,
+ * My Replies Tracker & Admin Call Module.
+ *
+ * Adapted from & inspired by:
+ *   NodeSeek Issue Templates (by vico)
+ *   https://github.com/ruoqianfengshao/nodeseek-issue-template
+ */
+(() => {
+  const ns = (__nsc_scope = __nsc_scope || {});
+
+  const REF_REPO_URL = "https://github.com/ruoqianfengshao/nodeseek-issue-template";
+  const STORAGE_KEYS = {
+    tgContact: "nsc_tg_contact_v1",
+    sellPrefs: "nsc_sell_tpl_prefs_v1",
+    buyPrefs: "nsc_buy_tpl_prefs_v1",
+    sellDraft: "nsc_sell_tpl_draft_v1",
+    buyDraft: "nsc_buy_tpl_draft_v1",
+    rateCache: "nsc_fx_rates_v1",
+    luckyRecords: "nsc_lucky_records_v1",
+    luckyPending: "nsc_lucky_pending_v1",
+    repliedPosts: "nsc_replied_posts_v1"
+  };
+
+  const CYCLE_MONTHS = {
+    "月付": 1,
+    "季付": 3,
+    "半年付": 6,
+    "年付": 12,
+    "两年付": 24,
+    "三年付": 36,
+    "五年付": 60
+  };
+
+  const SELL_CURRENCIES = {
+    "USD 美元": "USD",
+    "CNY 人民币": "CNY",
+    "EUR 欧元": "EUR",
+    "GBP 英镑": "GBP",
+    "JPY 日元": "JPY",
+    "KRW 韩元": "KRW",
+    "AUD 澳元": "AUD",
+    "HKD 港元": "HKD",
+    "TWD 新台币": "TWD",
+    "CAD 加拿大元": "CAD",
+    "SGD 新加坡元": "SGD"
+  };
+
+  // 32 currencies supported by open.er-api.com
+  const CALC_CURRENCIES = {
+    "CNY 人民币": "CNY", "USD 美元": "USD", "EUR 欧元": "EUR", "GBP 英镑": "GBP",
+    "JPY 日元": "JPY", "KRW 韩元": "KRW", "HKD 港元": "HKD", "TWD 新台币": "TWD",
+    "MOP 澳门元": "MOP", "SGD 新加坡元": "SGD", "MYR 马来西亚林吉特": "MYR", "THB 泰铢": "THB",
+    "PHP 菲律宾比索": "PHP", "VND 越南盾": "VND", "IDR 印尼盾": "IDR", "INR 印度卢比": "INR",
+    "AUD 澳元": "AUD", "NZD 新西兰元": "NZD", "CAD 加拿大元": "CAD", "CHF 瑞士法郎": "CHF",
+    "SEK 瑞典克朗": "SEK", "NOK 挪威克朗": "NOK", "DKK 丹麦克朗": "DKK", "PLN 波兰兹罗提": "PLN",
+    "CZK 捷克克朗": "CZK", "RUB 卢布": "RUB", "TRY 土耳其里拉": "TRY", "AED 迪拉姆": "AED",
+    "SAR 里亚尔": "SAR", "BRL 巴西雷亚尔": "BRL", "MXN 墨西哥比索": "MXN", "ZAR 南非兰特": "ZAR"
+  };
+
+  const OPTIONS = {
+    vendors: ["搬瓦工", "DMIT", "RackNerd", "Vultr", "CloudCone", "BuyVM", "Hetzner", "Linode", "DigitalOcean", "Lightlayer", "狗妈咪", "奶爸", "Vmiss", "阿里云", "腾讯云", "火山云", "华为云"],
+    cpu: ["0.5C", "1C", "2C", "3C", "4C", "6C", "8C"],
+    memory: ["0.5G", "1G", "2G", "3G", "4G", "6G", "8G"],
+    disk: ["10G", "20G", "30G", "40G", "50G", "80G", "100G"],
+    bandwidth: ["50M", "100M", "200M", "500M", "1G", "2.5G", "10G"],
+    traffic: ["200G", "300G", "500G", "1T", "2T", "4T", "不限流量"],
+    renewalCycle: Object.keys(CYCLE_MONTHS)
+  };
+
+  const SELL_PRESET_TAGS = ["原邮出", "改邮出", "实名", "包中介", "不包中介", "包 push", "不包 push", "先机后款", "先款后机", "支付宝口令红包", "无 PP 争议"];
+  const SELL_TAG_GROUPS = {
+    "原邮出": "transfer", "改邮出": "transfer",
+    "包中介": "broker", "不包中介": "broker",
+    "包 push": "push", "不包 push": "push",
+    "先机后款": "payment", "先款后机": "payment"
+  };
+
+  const BUY_PRICE_MODES = [
+    ["remainingValue", "剩余价值收"],
+    ["discount", "剩余价值折收"],
+    ["premium", "剩余价值加价收"],
+    ["total", "总价收"],
+    ["remainingValueMinus", "剩余价值减额收"],
+    ["offer", "带价聊"]
+  ];
+  const BUY_PRESET_TAGS = ["原邮", "改邮", "包中介", "不包中介", "先机后款", "先款后机", "站内私信"];
+  const BUY_TAG_GROUPS = {
+    "原邮": "transfer", "改邮": "transfer",
+    "包中介": "broker", "不包中介": "broker",
+    "先机后款": "payment", "先款后机": "payment",
+    "站内私信": "contact"
+  };
+
+  const DEFAULT_SELL_TITLE_FIELDS = ["askingPrice", "vendor", "model", "cpu", "memory", "disk", "bandwidth", "traffic"];
+  const SELL_TITLE_FIELD_OPTIONS = [
+    ["askingPrice", "预出总价"], ["askingPremium", "溢价"], ["vendor", "厂商"], ["model", "型号"],
+    ["cpu", "CPU"], ["memory", "内存"], ["disk", "硬盘"], ["bandwidth", "带宽"],
+    ["traffic", "流量"], ["renewalCycle", "周期"], ["transferTags", "标签"]
+  ];
+  const BUY_TITLE_FIELD_OPTIONS = [
+    ["price", "收购方式"], ["vendor", "厂商"], ["model", "型号"], ["cpu", "CPU"],
+    ["memory", "内存"], ["disk", "硬盘"], ["bandwidth", "带宽"], ["traffic", "流量"],
+    ["renewal", "续费"], ["tags", "标签"]
+  ];
+  const DEFAULT_BUY_TITLE_FIELDS = ["price", "vendor", "model", "cpu", "memory", "disk", "bandwidth", "traffic"];
+
+  const ADMIN_CALL_PRESETS = [
+    { key: "admin", label: "@admin", text: "@admin" },
+    { key: "minus", label: "-10+1 @admin", text: "-10+1 @admin" },
+    { key: "ai", label: "发现 AI 申请击毙", text: "发现 AI，申请击毙 @admin" },
+    { key: "ad", label: "广告未发推广", text: "广告未发推广，申请处理 @admin" },
+    { key: "trade", label: "违规交易/拼车", text: "违规交易/拼车，申请处理 @admin" },
+    { key: "beg", label: "赛博乞讨", text: "赛博乞讨，申请处理 @admin" },
+    { key: "offtopic", label: "建政/搬运", text: "建政/搬运，不适合讨论，申请处理 @admin" },
+    { key: "sensitive", label: "敏感信息发内版", text: "敏感信息发内版，申请处理 @admin" },
+    { key: "spam", label: "恶意水贴", text: "恶意水贴，申请处理 @admin" }
+  ];
+
+  const LUCKY_PLACEHOLDER = "__POST_ID__";
+  const LUCKY_DEFAULT_HEADING = "# 🎁 抽奖信息";
+  const LUCKY_REPLY_OPTIONS = [
+    ["any", "任意回复"],
+    ["contains", "包含回复"],
+    ["exact", "固定回复"]
+  ];
+
+  const VALUE_CARD_THEMES = {
+    emerald: { label: "极光绿", c1: "#0f2027", c2: "#203a43", c3: "#2c5364", accent: "#34d399", fg: "#f8fafc", sub: "#cbd5e1" },
+    obsidian: { label: "曜石暗", c1: "#0b0b0c", c2: "#18181b", c3: "#27272a", accent: "#f5b942", fg: "#fafafa", sub: "#a1a1aa" },
+    paper: { label: "暖纸白", c1: "#f7f5f0", c2: "#ebe7de", c3: "#e2ddd2", accent: "#0f8a6b", fg: "#18181b", sub: "#52525b" },
+    indigo: { label: "星夜蓝", c1: "#1e1b4b", c2: "#312e81", c3: "#1e293b", accent: "#818cf8", fg: "#f8fafc", sub: "#c7d2fe" }
+  };
+
+  function readLS(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  function writeLS(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (_) {}
+  }
+
+  function todayISO() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+
+  function parseDateUTC(raw) {
+    const m = String(raw || "").trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!m) return null;
+    const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d ? dt : null;
+  }
+
+  function diffDays(later, earlier) {
+    return Math.max(0, Math.round((later.getTime() - earlier.getTime()) / 86400000));
+  }
+
+  function addMonthsUTC(date, months) {
+    const res = new Date(date.getTime());
+    const origDay = res.getUTCDate();
+    res.setUTCDate(1);
+    res.setUTCMonth(res.getUTCMonth() + months);
+    const endOfMonth = new Date(Date.UTC(res.getUTCFullYear(), res.getUTCMonth() + 1, 0)).getUTCDate();
+    res.setUTCDate(Math.min(origDay, endOfMonth));
+    return res;
+  }
+
+  // Exact backward whole-cycle remaining value formula (no month-end drift)
+  function calcRemainingValue(values) {
+    const expiry = parseDateUTC(values && values.expiryDate);
+    const trade = parseDateUTC((values && values.tradeDate) || todayISO());
+    const amount = Number(values && values.renewalAmount);
+    const months = CYCLE_MONTHS[values && values.renewalCycle];
+    if (!expiry || !trade || !Number.isFinite(amount) || amount < 0 || !months) return null;
+    const daysLeft = diffDays(expiry, trade);
+    if (expiry.getTime() <= trade.getTime()) {
+      return { amount, daysLeft: 0, cycles: 0, partial: 0, cyclesLeft: 0, value: 0 };
+    }
+    let cycles = 0;
+    let end = expiry;
+    let start = addMonthsUTC(expiry, -months);
+    let guard = 0;
+    while (start.getTime() >= trade.getTime() && guard < 240) {
+      end = start;
+      cycles += 1;
+      start = addMonthsUTC(expiry, -(cycles + 1) * months);
+      guard += 1;
+    }
+    const span = Math.max(1, diffDays(end, start));
+    const partial = diffDays(end, trade) / span;
+    const cyclesLeft = cycles + partial;
+    return {
+      amount,
+      daysLeft,
+      cycles,
+      partial,
+      cyclesLeft,
+      value: Math.round((amount * cyclesLeft + Number.EPSILON) * 100) / 100
+    };
+  }
+
+  function currencyCode(label) {
+    const s = String(label || "").trim();
+    if (!s) return "USD";
+    if (CALC_CURRENCIES[s]) return CALC_CURRENCIES[s];
+    const m = s.match(/^([A-Z]{3})\b/);
+    return m ? m[1] : s;
+  }
+
+  function fmtMoney(num) {
+    const n = Number(num);
+    if (!Number.isFinite(n)) return "";
+    return (Math.round((n + Number.EPSILON) * 100) / 100).toFixed(2).replace(/\.?0+$/, "");
+  }
+
+  // Exchange rate table (base CNY or any currency) via open.er-api.com with 6h cache
+  const fxInflight = new Map();
+  async function fetchExchangeRates(baseCode = "USD") {
+    const code = currencyCode(baseCode).toUpperCase();
+    const cacheAll = readLS(STORAGE_KEYS.rateCache, {});
+    const cached = cacheAll && cacheAll[code];
+    if (cached && cached.rates && Date.now() - Number(cached.updatedAt || 0) < 6 * 3600 * 1000) {
+      return cached;
+    }
+    if (fxInflight.has(code)) return await fxInflight.get(code);
+    const task = (async () => {
+      try {
+        const resp = await fetch(`https://open.er-api.com/v6/latest/${encodeURIComponent(code)}`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const json = await resp.json();
+        if (!json || !json.rates) throw new Error("无效汇率数据");
+        const entry = { base: code, rates: json.rates, updatedAt: Date.now() };
+        const next = readLS(STORAGE_KEYS.rateCache, {});
+        next[code] = entry;
+        writeLS(STORAGE_KEYS.rateCache, next);
+        return entry;
+      } catch (err) {
+        if (cached && cached.rates) return cached;
+        throw err;
+      }
+    })();
+    fxInflight.set(code, task);
+    task.finally(() => fxInflight.delete(code));
+    return await task;
+  }
+
+  function convertCurrency(amount, fromCode, toCode, rateEntry) {
+    const a = Number(amount);
+    if (!Number.isFinite(a)) return null;
+    const f = currencyCode(fromCode).toUpperCase();
+    const t = currencyCode(toCode).toUpperCase();
+    if (f === t) return a;
+    if (!rateEntry || !rateEntry.rates) return null;
+    const rFrom = rateEntry.base === f ? 1 : Number(rateEntry.rates[f] || 0);
+    const rTo = rateEntry.base === t ? 1 : Number(rateEntry.rates[t] || 0);
+    if (!rFrom || !rTo) return null;
+    return (a / rFrom) * rTo;
+  }
+
+  function emptyMachine() {
+    return {
+      vendor: "", model: "", cpu: "", memory: "", disk: "",
+      bandwidth: "", traffic: "", remainingTraffic: "",
+      renewalCycle: "月付", renewalAmount: "", currency: "USD 美元",
+      expiryDate: "", tradeDate: todayISO(),
+      nqUrl: "", tqUrl: "", askingPrice: "", askingPremium: "",
+      remarks: "", transferTags: []
+    };
+  }
+
+  function normalizeTG(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "";
+    if (/^https?:\/\//i.test(s)) return s;
+    const handle = s.replace(/^@/, "");
+    return handle ? `https://t.me/${handle}` : s;
+  }
+
+  function buildSellTitle(machines, opts = {}) {
+    const list = (Array.isArray(machines) ? machines : [machines]).filter(Boolean);
+    if (!list.length) return "";
+    const fields = Array.isArray(opts.titleFields) && opts.titleFields.length ? opts.titleFields : DEFAULT_SELL_TITLE_FIELDS;
+    const m = list[0];
+    const parts = [];
+    for (const f of fields) {
+      if (f === "askingPrice" && m.askingPrice) parts.push(`¥${fmtMoney(m.askingPrice)}`);
+      else if (f === "askingPremium" && m.askingPremium) parts.push(`溢价¥${fmtMoney(m.askingPremium)}`);
+      else if (f === "transferTags" && Array.isArray(m.transferTags) && m.transferTags.length) parts.push(m.transferTags.join("/"));
+      else if (m[f]) parts.push(String(m[f]).trim());
+    }
+    const core = parts.filter(Boolean).join(" ").trim();
+    const prefix = list.length > 1 ? `【出${list.length}台】` : "【出】";
+    return `${prefix}${core || [m.vendor, m.model].filter(Boolean).join(" ") || "闲置小鸡"}`.trim();
+  }
+
+  function buildSellMarkdown(machines, opts = {}, cnyRates = null) {
+    const list = (Array.isArray(machines) ? machines : [machines]).filter(Boolean);
+    if (!list.length) return "";
+    const format = opts.format === "table" ? "table" : "text";
+    const tg = String(opts.tgContact || "").trim();
+    const postRemarks = String(opts.postRemarks || "").trim();
+    const sections = [];
+
+    list.forEach((m, idx) => {
+      const calc = calcRemainingValue(m);
+      const code = currencyCode(m.currency);
+      const cnyVal = calc && cnyRates ? convertCurrency(calc.value, code, "CNY", cnyRates) : null;
+      const cnyRenew = m.renewalAmount && cnyRates ? convertCurrency(Number(m.renewalAmount), code, "CNY", cnyRates) : null;
+      const heading = list.length > 1 ? `### #${idx + 1} ${[m.vendor, m.model].filter(Boolean).join(" · ") || "机器配置"}` : `### ${[m.vendor, m.model].filter(Boolean).join(" · ") || "机器配置"}`;
+      const rows = [];
+      if (m.vendor) rows.push(["厂商", m.vendor]);
+      if (m.model) rows.push(["型号", m.model]);
+      if (m.cpu) rows.push(["CPU", m.cpu]);
+      if (m.memory) rows.push(["内存", m.memory]);
+      if (m.disk) rows.push(["硬盘", m.disk]);
+      if (m.bandwidth) rows.push(["带宽", m.bandwidth]);
+      if (m.traffic) rows.push(["流量", m.remainingTraffic ? `${m.traffic}（剩余 ${m.remainingTraffic}）` : m.traffic]);
+      if (m.renewalAmount) {
+        const renewText = `${code} ${fmtMoney(m.renewalAmount)} / ${m.renewalCycle || "月付"}${cnyRenew !== null && code !== "CNY" ? `（约 ¥${fmtMoney(cnyRenew)}）` : ""}`;
+        rows.push(["续费", renewText]);
+      }
+      if (m.expiryDate) rows.push(["到期", m.expiryDate]);
+      if (m.tradeDate && calc) rows.push(["交易日", m.tradeDate]);
+      if (calc) {
+        const rvText = `${code} ${fmtMoney(calc.value)}${cnyVal !== null && code !== "CNY" ? `（约 ¥${fmtMoney(cnyVal)}）` : ""} · 剩 ${calc.daysLeft} 天 / ${calc.cyclesLeft.toFixed(2)} 周期`;
+        rows.push(["剩余价值", rvText]);
+      }
+      if (m.askingPrice) rows.push(["预出总价", `¥${fmtMoney(m.askingPrice)}`]);
+      else if (m.askingPremium) {
+        const estTotal = cnyVal !== null ? `（约 ¥${fmtMoney(cnyVal + Number(m.askingPremium))}）` : "";
+        rows.push(["预出溢价", `剩余价值 + ¥${fmtMoney(m.askingPremium)}${estTotal}`]);
+      }
+      if (Array.isArray(m.transferTags) && m.transferTags.length) rows.push(["交易标签", m.transferTags.join(" / ")]);
+      if (m.nqUrl) rows.push(["NQ 测试", `[点击查看](${m.nqUrl})`]);
+      if (m.tqUrl) rows.push(["TQ 测试", `[点击查看](${m.tqUrl})`]);
+      if (m.remarks) rows.push(["备注", m.remarks]);
+
+      const lines = [heading];
+      if (format === "table" && rows.length) {
+        lines.push("", "| 项目 | 内容 |", "| --- | --- |");
+        rows.forEach(([k, v]) => lines.push(`| ${k} | ${String(v).replace(/\|/g, "\\|").replace(/\n/g, " ")} |`));
+      } else {
+        rows.forEach(([k, v]) => lines.push(`- **${k}**：${v}`));
+      }
+      sections.push(lines.join("\n"));
+    });
+
+    const tail = [];
+    if (postRemarks) tail.push(`**说明**：${postRemarks}`);
+    if (tg) {
+      const link = normalizeTG(tg);
+      tail.push(`**TG 联系**：[${tg}](${link})`);
+    }
+    if (opts.cardMarkdown) tail.push(opts.cardMarkdown);
+    if (tail.length) sections.push(tail.join("\n\n"));
+    return sections.join("\n\n");
+  }
+
+  // Parse an existing sell post Markdown back into form fields for re-editing
+  function parseSellMarkdownToForm(md) {
+    const raw = String(md || "");
+    if (!raw.trim()) return null;
+    const m = emptyMachine();
+    const pick = (label) => {
+      const reBullet = new RegExp(`^(?:[-*]\\s*)?\\*\\*${label}\\*\\*\\s*[：:]\\s*(.+)$`, "m");
+      const reTable = new RegExp(`^\\|\\s*${label}\\s*\\|\\s*([^|]+?)\\s*\\|`, "m");
+      const hit = raw.match(reBullet) || raw.match(reTable);
+      return hit ? hit[1].trim() : "";
+    };
+    const extractUrl = (val) => {
+      const mm = String(val || "").match(/https?:\/\/[^\s)]+/);
+      return mm ? mm[0] : "";
+    };
+    m.vendor = pick("厂商");
+    m.model = pick("型号");
+    m.cpu = pick("CPU");
+    m.memory = pick("内存");
+    m.disk = pick("硬盘");
+    m.bandwidth = pick("带宽");
+    const tr = pick("流量");
+    if (tr) {
+      const rm = tr.match(/^([^（(]+?)(?:[（(]剩余\s*([^）)]+)[）)])?$/);
+      m.traffic = rm ? rm[1].trim() : tr;
+      if (rm && rm[2]) m.remainingTraffic = rm[2].trim();
+    }
+    const renew = pick("续费");
+    if (renew) {
+      const rm = renew.match(/([A-Z]{3})\s+([\d.]+)\s*\/\s*([^\s（(]+)/);
+      if (rm) {
+        const foundCur = Object.keys(SELL_CURRENCIES).find((k) => k.startsWith(rm[1]));
+        if (foundCur) m.currency = foundCur;
+        m.renewalAmount = rm[2];
+        m.renewalCycle = rm[3];
+      }
+    }
+    m.expiryDate = pick("到期");
+    const td = pick("交易日");
+    if (td && /^\d{4}-\d{2}-\d{2}$/.test(td)) m.tradeDate = td;
+    const price = pick("预出总价");
+    if (price) m.askingPrice = (price.match(/[\d.]+/) || [""])[0];
+    const prem = pick("预出溢价");
+    if (prem) m.askingPremium = (prem.match(/\+\s*¥?([\d.]+)/) || prem.match(/([\d.]+)/) || ["", ""])[1];
+    const tags = pick("交易标签");
+    if (tags) m.transferTags = tags.split(/\s*[\/、,，]\s*/).filter(Boolean);
+    m.nqUrl = extractUrl(pick("NQ 测试"));
+    m.tqUrl = extractUrl(pick("TQ 测试"));
+    m.remarks = pick("备注");
+    const tg = pick("TG 联系");
+    const postRemarks = pick("说明");
+    const hasAny = Boolean(m.vendor || m.model || m.cpu || m.memory || m.renewalAmount || m.askingPrice);
+    if (!hasAny) return null;
+    return {
+      machines: [m],
+      tgContact: tg ? (tg.match(/^\[([^\]]+)\]/) ? tg.match(/^\[([^\]]+)\]/)[1] : tg) : "",
+      postRemarks: postRemarks || ""
+    };
+  }
+
+  function buyPriceText(form) {
+    const mode = form.priceMode || "remainingValue";
+    const val = Number(form.priceValue);
+    const hasVal = form.priceValue !== "" && Number.isFinite(val);
+    if (mode === "remainingValue") return "剩余价值收";
+    if (mode === "discount") return hasVal && val >= 0.1 && val <= 9.9 ? `剩余价值 ${fmtMoney(val)} 折收` : "剩余价值折收";
+    if (mode === "premium") return hasVal && val > 0 ? `剩余价值 + ¥${fmtMoney(val)} 收` : "剩余价值加价收";
+    if (mode === "remainingValueMinus") return hasVal && val > 0 ? `剩余价值 − ¥${fmtMoney(val)} 收` : "剩余价值减额收";
+    if (mode === "total") return hasVal && val > 0 ? `总价 ¥${fmtMoney(val)} 收` : "总价收";
+    return "带价聊";
+  }
+
+  function buildBuyTitle(form) {
+    const fields = Array.isArray(form.titleFields) && form.titleFields.length ? form.titleFields : DEFAULT_BUY_TITLE_FIELDS;
+    const price = buyPriceText(form);
+    const renewal = form.renewalAmount ? `${currencyCode(form.currency)} ${fmtMoney(form.renewalAmount)}/${form.renewalCycle || "年付"}` : "";
+    const map = {
+      price,
+      vendor: form.vendor,
+      model: form.model,
+      cpu: form.cpu,
+      memory: form.memory,
+      disk: form.disk,
+      bandwidth: form.bandwidth,
+      traffic: form.traffic,
+      renewal,
+      tags: Array.isArray(form.tags) ? form.tags.join("/") : ""
+    };
+    const core = fields.map((f) => String(map[f] || "").trim()).filter(Boolean).join(" ");
+    return `【收】${core || "闲置小鸡"}`.trim();
+  }
+
+  function buildBuyMarkdown(form) {
+    const lines = ["### 收购需求"];
+    const rows = [];
+    if (form.vendor) rows.push(["厂商", form.vendor]);
+    if (form.model) rows.push(["型号", form.model]);
+    if (form.cpu) rows.push(["CPU", form.cpu]);
+    if (form.memory) rows.push(["内存", form.memory]);
+    if (form.disk) rows.push(["硬盘", form.disk]);
+    if (form.bandwidth) rows.push(["带宽", form.bandwidth]);
+    if (form.traffic) rows.push(["流量", form.traffic]);
+    if (form.renewalAmount) rows.push(["续费参考", `${currencyCode(form.currency)} ${fmtMoney(form.renewalAmount)} / ${form.renewalCycle || "年付"}`]);
+    rows.push(["收购方式", buyPriceText(form)]);
+    if (Array.isArray(form.tags) && form.tags.length) rows.push(["交易要求", form.tags.join(" / ")]);
+    if (form.remarks) rows.push(["备注", form.remarks]);
+    rows.forEach(([k, v]) => lines.push(`- **${k}**：${v}`));
+    if (form.tgContact) {
+      const link = normalizeTG(form.tgContact);
+      lines.push("", `**TG 联系**：[${form.tgContact}](${link})`);
+    }
+    return lines.join("\n");
+  }
+
+  // Remaining value PNG card generator (1200x550, 100% local offline Canvas — no external background fetch)
+  function renderValueCardDataURL(machine, calc, themeKey = "emerald", cnyValue = null, customBg = "") {
+    return new Promise((resolve, reject) => {
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = 1200;
+        canvas.height = 550;
+        const ctx = canvas.getContext("2d");
+        const t = VALUE_CARD_THEMES[themeKey] || VALUE_CARD_THEMES.emerald;
+
+        const drawContent = () => {
+          // Subtle glass card panel
+          ctx.fillStyle = themeKey === "paper" ? "rgba(255,255,255,0.78)" : "rgba(0,0,0,0.42)";
+          const rx = 44, ry = 40, rw = 1112, rh = 470, r = 24;
+          ctx.beginPath();
+          ctx.moveTo(rx + r, ry);
+          ctx.arcTo(rx + rw, ry, rx + rw, ry + rh, r);
+          ctx.arcTo(rx + rw, ry + rh, rx, ry + rh, r);
+          ctx.arcTo(rx, ry + rh, rx, ry, r);
+          ctx.arcTo(rx, ry, rx + rw, ry, r);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = themeKey === "paper" ? "rgba(0,0,0,0.08)" : "rgba(255,255,255,0.12)";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+
+          ctx.fillStyle = t.accent;
+          ctx.font = "600 22px ui-monospace, SFMono-Regular, Menlo, monospace";
+          ctx.fillText("VPS REMAINING VALUE", 88, 108);
+
+          const title = [machine.vendor, machine.model].filter(Boolean).join(" · ") || "服务器剩余价值卡片";
+          ctx.fillStyle = t.fg;
+          ctx.font = "700 44px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif";
+          ctx.fillText(title.slice(0, 28), 88, 168);
+
+          const specs = [machine.cpu, machine.memory, machine.disk, machine.bandwidth, machine.traffic].filter(Boolean).join("  ·  ");
+          ctx.fillStyle = t.sub;
+          ctx.font = "500 24px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif";
+          ctx.fillText(specs || "配置详情见正文", 88, 218);
+
+          // Main value display
+          const code = currencyCode(machine.currency);
+          ctx.fillStyle = t.fg;
+          ctx.font = "700 72px ui-monospace, SFMono-Regular, Menlo, monospace";
+          const mainVal = cnyValue !== null ? `¥${fmtMoney(cnyValue)}` : `${code} ${fmtMoney(calc.value)}`;
+          ctx.fillText(mainVal, 88, 336);
+
+          if (cnyValue !== null && code !== "CNY") {
+            ctx.fillStyle = t.sub;
+            ctx.font = "500 26px ui-monospace, SFMono-Regular, Menlo, monospace";
+            ctx.fillText(`(${code} ${fmtMoney(calc.value)})`, 88, 382);
+          }
+
+          // Right-side summary metrics
+          const metrics = [
+            ["续费", `${code} ${fmtMoney(machine.renewalAmount)} / ${machine.renewalCycle || "月付"}`],
+            ["到期日期", machine.expiryDate || "-"],
+            ["剩余天数", `${calc.daysLeft} 天 (${calc.cyclesLeft.toFixed(2)} 周期)`],
+            ...(machine.askingPrice ? [["预出总价", `¥${fmtMoney(machine.askingPrice)}`]] : [])
+          ];
+          metrics.forEach(([k, v], i) => {
+            const my = 278 + i * 52;
+            ctx.fillStyle = t.sub;
+            ctx.font = "500 20px -apple-system, 'PingFang SC', sans-serif";
+            ctx.fillText(k, 740, my);
+            ctx.fillStyle = t.fg;
+            ctx.font = "600 24px ui-monospace, SFMono-Regular, Menlo, monospace";
+            ctx.fillText(String(v), 850, my);
+          });
+
+          ctx.fillStyle = t.sub;
+          ctx.font = "500 18px ui-monospace, SFMono-Regular, Menlo, monospace";
+          ctx.fillText(`计算基准日：${machine.tradeDate || todayISO()}  ·  Generated by NodeSeek Desk`, 88, 468);
+
+          resolve(canvas.toDataURL("image/png"));
+        };
+
+        const grad = ctx.createLinearGradient(0, 0, canvas.width, canvas.height);
+        grad.addColorStop(0, t.c1);
+        grad.addColorStop(0.55, t.c2);
+        grad.addColorStop(1, t.c3);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        if (customBg && customBg.startsWith("data:image/")) {
+          const img = new Image();
+          img.onload = () => {
+            const scale = Math.max(canvas.width / img.width, canvas.height / img.height);
+            const dw = img.width * scale, dh = img.height * scale;
+            ctx.drawImage(img, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
+            ctx.fillStyle = "rgba(0,0,0,0.28)";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            drawContent();
+          };
+          img.onerror = drawContent;
+          img.src = customBg;
+        } else {
+          drawContent();
+        }
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  // Trade status helpers
+  const STATUS_TAG_RE = /[【\[]\s*(已出|不出了|不出|出|已收|不收了|不收|收)\s*[】\]]/;
+  function detectTradeType(title, category) {
+    const t = String(title || "");
+    if (/^[【\[]\s*(?:已出|不出了|不出)\s*[】\]]/.test(t)) return "";
+    if (/^[【\[]\s*(?:已收|不收了|不收)\s*[】\]]/.test(t)) return "";
+    if (/^[【\[]\s*出/.test(t) || /\b出\b/.test(t) && category === "trade") return "sell";
+    if (/^[【\[]\s*收/.test(t) || /\b收\b/.test(t) && category === "trade") return "buy";
+    if (category === "trade") return "sell";
+    return "";
+  }
+
+  function applyTradeStatusTitle(title, status) {
+    const base = String(title || "")
+      .trim()
+      .replace(/^[【\[]\s*(?:已出|不出了|不出|出|已收|不收了|不收|收)\s*[】\]]\s*/, "")
+      .trim();
+    return `【${status}】${base}`;
+  }
+
+  // Lucky draw helpers
+  function luckyDefaultTimeInput() {
+    const d = new Date(Date.now() + 24 * 3600 * 1000);
+    d.setSeconds(0, 0);
+    const offset = d.getTimezoneOffset() * 60000;
+    return new Date(d.getTime() - offset).toISOString().slice(0, 16);
+  }
+
+  function luckyTimestampFromInput(val) {
+    const ts = new Date(String(val || "").trim().replace(" ", "T")).getTime();
+    return Number.isFinite(ts) ? ts : 0;
+  }
+
+  function luckyNormalizeTimestamp(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return n < 1e11 ? Math.round(n * 1000) : Math.round(n);
+  }
+
+  function buildLuckyLink(cfg, postId) {
+    const time = luckyNormalizeTimestamp(cfg.time) || (Date.now() + 24 * 3600 * 1000);
+    const q = [
+      ["post", postId],
+      ["time", time],
+      ["count", Math.max(1, Math.floor(Number(cfg.count) || 1))],
+      ["start", Math.max(0, Math.floor(Number(cfg.start) || 1))],
+      ["duplicate", cfg.dedupe !== false ? "false" : "true"],
+      ["mode", "view"]
+    ].map(([k, v]) => `${k}=${v}`).join("&");
+    return `https://www.nodeseek.com/lucky?${q}`;
+  }
+
+  function buildLuckyMarkdown(cfg, postId = LUCKY_PLACEHOLDER) {
+    const lines = [];
+    const heading = typeof cfg.heading === "string" ? cfg.heading.trim() : LUCKY_DEFAULT_HEADING;
+    if (heading) lines.push(heading, "");
+    const show = cfg.show || {};
+    if (show.participation !== false) {
+      const parts = [];
+      if (cfg.requireLike) parts.push("点赞本帖");
+      if (cfg.reply === "contains" && cfg.replyText) parts.push("回复内容需包含");
+      else if (cfg.reply === "exact" && cfg.replyText) parts.push("回复内容需为");
+      else parts.push("回复本帖");
+      lines.push(`参与方式：${parts.join("，且")}`);
+      if ((cfg.reply === "contains" || cfg.reply === "exact") && cfg.replyText) {
+        lines.push(`> ${String(cfg.replyText).trim()}`, "");
+      }
+      if (cfg.fallback !== false && (cfg.requireLike || cfg.reply !== "any")) {
+        lines.push("不满足条件时顺延至下一位");
+      }
+    }
+    if (show.time !== false) {
+      const dt = new Date(luckyNormalizeTimestamp(cfg.time) || (Date.now() + 24 * 3600 * 1000));
+      const p = (n) => String(n).padStart(2, "0");
+      lines.push(`开奖时间：${dt.getFullYear()}-${p(dt.getMonth() + 1)}-${p(dt.getDate())} ${p(dt.getHours())}:${p(dt.getMinutes())}`);
+    }
+    if (show.count !== false) {
+      lines.push(`中奖人数：${Math.max(1, Math.floor(Number(cfg.count) || 1))} 人`);
+    }
+    lines.push(`开奖链接：[点此查看](${buildLuckyLink(cfg, postId)})`);
+    return lines.join("\n");
+  }
+
+  function parseLuckyLinkFromText(text) {
+    const s = String(text || "");
+    const m = s.match(/https?:\/\/[^\s)]*\/lucky\?[^\s)]*/) || s.match(/\/lucky\?[^\s)]*/);
+    if (!m) return null;
+    try {
+      const u = new URL(m[0], ns.BASE_URL || "https://www.nodeseek.com");
+      const postId = Number(u.searchParams.get("post") || 0);
+      if (!postId) return null;
+      return {
+        postId,
+        time: luckyNormalizeTimestamp(u.searchParams.get("time")),
+        count: Math.max(1, Number(u.searchParams.get("count") || 1)),
+        start: Math.max(0, Number(u.searchParams.get("start") || 1)),
+        dedupe: u.searchParams.get("duplicate") !== "true"
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function buildLuckyAnnounce(title, body, winners, postId) {
+    const baseTitle = String(title || "").trim().replace(/^[【\[]\s*(?:已开奖|开奖)\s*[】\]]\s*/, "").trim();
+    const newTitle = `【已开奖】${baseTitle}`;
+    const lines = (Array.isArray(winners) ? winners : []).map((w) => {
+      const nm = String(w.name || w).trim().replace(/^@/, "");
+      const fl = Number(w.floor || 0);
+      if (fl > 0) {
+        const pg = Math.floor((fl - 1) / 10) + 1;
+        return `@${nm} [#${fl}](https://www.nodeseek.com/post-${postId}-${pg}#${fl}) 恭喜中奖🎁`;
+      }
+      return `@${nm} 恭喜中奖🎁`;
+    });
+    const block = `\n\n---\n\n### 🎉 中奖名单\n\n${lines.join("\n")}`;
+    return { title: newTitle, content: `${String(body || "").trim()}${block}` };
+  }
+
+  function getLuckyRecords() {
+    const arr = readLS(STORAGE_KEYS.luckyRecords, []);
+    return Array.isArray(arr) ? arr : [];
+  }
+
+  function upsertLuckyRecord(rec) {
+    if (!rec || !rec.postId) return;
+    const list = getLuckyRecords();
+    const pid = Number(rec.postId);
+    const idx = list.findIndex((r) => Number(r.postId) === pid && r.role === rec.role);
+    const merged = Object.assign({ createdAt: Date.now(), viewed: false, announced: false }, idx >= 0 ? list[idx] : {}, rec, { postId: pid });
+    if (idx >= 0) list[idx] = merged;
+    else list.unshift(merged);
+    writeLS(STORAGE_KEYS.luckyRecords, list.slice(0, 80));
+  }
+
+  function removeLuckyRecord(postId, role) {
+    const pid = Number(postId);
+    const list = getLuckyRecords().filter((r) => !(Number(r.postId) === pid && (!role || r.role === role)));
+    writeLS(STORAGE_KEYS.luckyRecords, list);
+  }
+
+  function markLuckyViewed(postId) {
+    const pid = Number(postId);
+    const list = getLuckyRecords();
+    let changed = false;
+    list.forEach((r) => {
+      if (Number(r.postId) === pid && !r.viewed) {
+        r.viewed = true;
+        changed = true;
+      }
+    });
+    if (changed) writeLS(STORAGE_KEYS.luckyRecords, list);
+  }
+
+  function getLuckyBadgeCount() {
+    const now = Date.now();
+    return getLuckyRecords().filter((r) => {
+      const due = r.time > 0 && now >= r.time;
+      if (r.role === "host") return due && !r.announced;
+      return due && !r.viewed;
+    }).length;
+  }
+
+  // My Replies tracker
+  function getRepliedMap() {
+    const obj = readLS(STORAGE_KEYS.repliedPosts, {});
+    return obj && typeof obj === "object" ? obj : {};
+  }
+
+  function recordMyReply(postId, floor = 0) {
+    const pid = Number(postId || 0);
+    if (!pid) return;
+    const map = getRepliedMap();
+    const entry = map[pid] || { floors: [], at: Date.now() };
+    const fl = Number(floor || 0);
+    if (fl > 0 && !entry.floors.includes(fl)) {
+      entry.floors.push(fl);
+      entry.floors.sort((a, b) => a - b);
+    }
+    entry.at = Date.now();
+    map[pid] = entry;
+    // Cap to 200 most recent posts
+    const keys = Object.keys(map);
+    if (keys.length > 200) {
+      keys.sort((a, b) => (map[a].at || 0) - (map[b].at || 0));
+      keys.slice(0, keys.length - 200).forEach((k) => delete map[k]);
+    }
+    writeLS(STORAGE_KEYS.repliedPosts, map);
+  }
+
+  function hasRepliedPost(postId) {
+    const map = getRepliedMap();
+    return Boolean(map[Number(postId || 0)]);
+  }
+
+  function getMyReplyFloors(postId) {
+    const map = getRepliedMap();
+    const entry = map[Number(postId || 0)];
+    return entry && Array.isArray(entry.floors) ? entry.floors : [];
+  }
+
+  ns.tradeTools = {
+    REF_REPO_URL,
+    STORAGE_KEYS,
+    CYCLE_MONTHS,
+    SELL_CURRENCIES,
+    CALC_CURRENCIES,
+    OPTIONS,
+    SELL_PRESET_TAGS,
+    SELL_TAG_GROUPS,
+    BUY_PRICE_MODES,
+    BUY_PRESET_TAGS,
+    BUY_TAG_GROUPS,
+    SELL_TITLE_FIELD_OPTIONS,
+    DEFAULT_SELL_TITLE_FIELDS,
+    BUY_TITLE_FIELD_OPTIONS,
+    DEFAULT_BUY_TITLE_FIELDS,
+    ADMIN_CALL_PRESETS,
+    LUCKY_PLACEHOLDER,
+    LUCKY_DEFAULT_HEADING,
+    LUCKY_REPLY_OPTIONS,
+    VALUE_CARD_THEMES,
+    readLS,
+    writeLS,
+    todayISO,
+    currencyCode,
+    fmtMoney,
+    calcRemainingValue,
+    fetchExchangeRates,
+    convertCurrency,
+    emptyMachine,
+    buildSellTitle,
+    buildSellMarkdown,
+    parseSellMarkdownToForm,
+    buyPriceText,
+    buildBuyTitle,
+    buildBuyMarkdown,
+    renderValueCardDataURL,
+    detectTradeType,
+    applyTradeStatusTitle,
+    luckyDefaultTimeInput,
+    luckyTimestampFromInput,
+    luckyNormalizeTimestamp,
+    buildLuckyLink,
+    buildLuckyMarkdown,
+    parseLuckyLinkFromText,
+    buildLuckyAnnounce,
+    getLuckyRecords,
+    upsertLuckyRecord,
+    removeLuckyRecord,
+    markLuckyViewed,
+    getLuckyBadgeCount,
+    recordMyReply,
+    hasRepliedPost,
+    getMyReplyFloors,
+    STATUS_TAG_RE
+  };
+})();
+
+
 /* --- content/styles.js --- */
 /* =====================================================================
    NodeSeek Desk — Minimal Three-Column Visual System
@@ -4391,6 +5284,169 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
   flex-shrink: 0;
 }
 .nsc-dm-quick-jump:hover { background: var(--accent-soft); border-color: var(--accent); }
+
+/* =========================
+   v2.5.0 Trade Templates, Calc, Lucky Draw, Status & Replied
+   (Inspired by github.com/ruoqianfengshao/nodeseek-issue-template)
+   ========================= */
+.nsc-tpl-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.nsc-tpl-tabs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.nsc-tpl-tab {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  color: var(--fg-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.nsc-tpl-tab:hover { background: var(--bg-hover); color: var(--fg); }
+.nsc-tpl-tab.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.nsc-tpl-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.nsc-tpl-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.nsc-tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.nsc-tag-chip {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  color: var(--fg-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.nsc-tag-chip:hover { background: var(--bg-hover); color: var(--fg); }
+.nsc-tag-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 500; }
+.nsc-rv-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  margin: 8px 0 12px;
+}
+.nsc-rv-val {
+  font-family: var(--mono);
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--accent);
+}
+.nsc-trade-status-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+}
+.nsc-replied-pill {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.nsc-my-replies-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 7px 11px;
+  margin: 12px 0 4px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-size: 12px;
+  color: var(--fg-secondary);
+}
+.nsc-lucky-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  margin-bottom: 8px;
+}
+.nsc-lucky-card.is-due { border-color: var(--accent); }
+.nsc-credit-box {
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--fg-muted);
+}
+.nsc-credit-box a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.nsc-title-field-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.nsc-title-field-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  color: var(--fg-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.nsc-title-field-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.nsc-card-preview-img { width: 100%; border-radius: 10px; border: 1px solid var(--border); margin-top: 8px; }
+.nsc-calc-rate-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+.nsc-calc-rate-card {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.nsc-calc-rate-card small { display: block; color: var(--fg-muted); font-size: 10px; margin-bottom: 2px; }
+@media (max-width: 640px) {
+  .nsc-tpl-grid.cols-2 { grid-template-columns: 1fr; }
+}
 `;
 })();
 
@@ -4674,6 +5730,19 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       this._onModalDragOver = this.handleModalDragOver.bind(this);
       this._onPopoverClick = this.handlePopoverClick.bind(this);
       this._onDocClick = this.handleOutsideClick.bind(this);
+      this._onImgError = (e) => {
+        const img = e.target;
+        if (!img || img.tagName !== "IMG") return;
+        if (img.dataset.nscRefRetried === "1") return;
+        const src = img.getAttribute("src") || "";
+        if (!src || src.startsWith("data:") || src.startsWith("blob:")) return;
+        img.dataset.nscRefRetried = "1";
+        const cur = (img.getAttribute("referrerpolicy") || "origin").toLowerCase();
+        img.setAttribute("referrerpolicy", cur === "no-referrer" ? "origin" : "no-referrer");
+        const orig = src;
+        img.src = "";
+        img.src = orig;
+      };
 
       window.addEventListener("keydown", this._onKeyDown);
       window.addEventListener("popstate", this._onPopState);
@@ -4695,6 +5764,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       this.modalHost.addEventListener("drop", this._onModalDrop);
       this.modalHost.addEventListener("dragover", this._onModalDragOver);
       this.popoverHost.addEventListener("click", this._onPopoverClick);
+      this.shadow.addEventListener("error", this._onImgError, true);
       this.shadow.addEventListener("click", this._onDocClick);
 
       this._mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
@@ -5727,6 +6797,23 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       this.renderComposerState();
       try {
         await ns.api.createComment(this.state.post.id, content);
+        const replyPid = Number(this.state.post.id);
+        const estFloor = Number(this.state.post.replies || 0) + 1;
+        if (ns.tradeTools) {
+          ns.tradeTools.recordMyReply(replyPid, estFloor);
+          const lucky = ns.tradeTools.parseLuckyLinkFromText(this.state.post.opMarkdown || this.state.post.contentHTML || "");
+          if (lucky && lucky.postId === replyPid) {
+            ns.tradeTools.upsertLuckyRecord({
+              postId: replyPid,
+              title: this.state.post.title || `抽奖帖 #${replyPid}`,
+              role: "participant",
+              time: lucky.time,
+              count: lucky.count,
+              start: lucky.start,
+              dedupe: lucky.dedupe
+            });
+          }
+        }
         this.state.replyText = "";
         this.state.replyQuote = null;
         this.state.replyPreview = false;
@@ -6560,6 +7647,41 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         case "open-quick-reply":
           this.openPopover({ type: "quick-reply", anchorRect: btn.getBoundingClientRect() });
           break;
+        case "open-admin-call":
+          this.openPopover({
+            type: "admin-call",
+            targetId: btn.dataset.target || "nsc-reply-input",
+            anchorRect: btn.getBoundingClientRect()
+          });
+          break;
+        case "open-calculator":
+          this.openCalculatorModal(btn.dataset.target || "nsc-reply-input");
+          break;
+        case "open-lucky-tracker":
+          this.openLuckyTrackerModal();
+          break;
+        case "open-lucky-announce":
+          this.openLuckyAnnounceModal();
+          break;
+        case "set-trade-status":
+          this.handleSetTradeStatus(btn.dataset.status || "", btn);
+          break;
+        case "jump-my-floor": {
+          const fl = Number(btn.dataset.floor || 0);
+          if (fl > 0) {
+            const target = this.rootEl.querySelector(`#nsc-floor-${fl}`);
+            if (target) {
+              target.scrollIntoView({ behavior: "smooth", block: "center" });
+              target.classList.remove("floor-pulse");
+              void target.offsetWidth;
+              target.classList.add("floor-pulse");
+            } else {
+              const pg = Math.floor((fl - 1) / 10) + 1;
+              if (this.state.postId) this.openPost(this.state.postId, pg, fl);
+            }
+          }
+          break;
+        }
         case "open-sticker-picker":
           this.openPopover({
             type: "sticker-picker",
@@ -7049,6 +8171,17 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       } else if (act === "qr-del") {
         removeQuickReply(btn.dataset.group, btn.dataset.idx);
         this.renderPopover();
+      } else if (act === "admin-call-insert") {
+        const targetId = (this.state.popover && this.state.popover.targetId) || "nsc-reply-input";
+        const ta = this.shadow.getElementById(targetId) || this.modalHost.querySelector(`#${targetId}`);
+        const val = btn.dataset.text || "";
+        if (ta && val) {
+          this.state.composerExpanded = true;
+          this.insertAtTextarea(ta, `${val} `);
+        } else if (val && navigator.clipboard) {
+          navigator.clipboard.writeText(val).then(() => this.toast("已复制呼叫文案", "success")).catch(() => {});
+        }
+        this.closePopover();
       } else if (act === "picker-tab") {
         if (this.state.popover) {
           this.state.popover.tab = btn.dataset.tab;
@@ -7260,6 +8393,8 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         return;
       }
 
+      if (this.handleTradeModalAction(act, btn)) return;
+
       if (act === "submit-new-post") {
         this.syncModalDraftFields();
         const m = this.state.modal || {};
@@ -7281,6 +8416,28 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
             this.state.modal = null;
             this.renderModal();
             const newId = Number(res.postId || res.id || (res.data && res.data.id) || 0);
+            // Auto-complete lucky draw link __POST_ID__ and register host record
+            if (newId > 0 && ns.tradeTools && content.includes(ns.tradeTools.LUCKY_PLACEHOLDER)) {
+              const replacedContent = content.replaceAll(ns.tradeTools.LUCKY_PLACEHOLDER, String(newId));
+              try {
+                await ns.api.editDiscussion({ postId: newId, title, rank, content: replacedContent });
+                const draw = ns.tradeTools.parseLuckyLinkFromText(replacedContent);
+                if (draw) {
+                  ns.tradeTools.upsertLuckyRecord({
+                    postId: newId,
+                    title,
+                    role: "host",
+                    time: draw.time,
+                    count: draw.count,
+                    start: draw.start,
+                    dedupe: draw.dedupe
+                  });
+                }
+                this.toast("已自动补全开奖链接并加入抽奖跟踪", "success");
+              } catch (err) {
+                this.toast(`帖子已发布，但自动补全开奖链接失败：${err.message || err}`, "error");
+              }
+            }
             this.state.page = 1;
             this.loadList(false);
             if (newId) this.openPost(newId, 1);
@@ -7376,7 +8533,13 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         const nodeImageKey = this.modalHost.querySelector("#nsc-set-nodeimage").value.trim();
         const watchEnabled = this.modalHost.querySelector("#nsc-set-watch-on").checked;
         const watchKeywords = this.modalHost.querySelector("#nsc-set-watch-kw").value.trim();
-        ns.savePrefs({ theme, palette, fontSize, sourceMode, autoLoad, openInNewTab, autoCheckin, autoCheckinMode, nodeImageKey, watchEnabled, watchKeywords }).then((p) => {
+        const enableTradeTemplates = this.modalHost.querySelector("#nsc-set-tpl").checked;
+        const enableCalculator = this.modalHost.querySelector("#nsc-set-calc").checked;
+        const enableLuckyTools = this.modalHost.querySelector("#nsc-set-lucky").checked;
+        const enableAdminCall = this.modalHost.querySelector("#nsc-set-admincall").checked;
+        const enableTradeStatus = this.modalHost.querySelector("#nsc-set-tradestatus").checked;
+        const enableRepliedBadge = this.modalHost.querySelector("#nsc-set-replied").checked;
+        ns.savePrefs({ theme, palette, fontSize, sourceMode, autoLoad, openInNewTab, autoCheckin, autoCheckinMode, nodeImageKey, watchEnabled, watchKeywords, enableTradeTemplates, enableCalculator, enableLuckyTools, enableAdminCall, enableTradeStatus, enableRepliedBadge }).then((p) => {
           this.prefs = p;
           this.syncTheme(p.theme);
           this.rootEl.dataset.density = p.fontSize || "normal";
@@ -7959,7 +9122,17 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
           <button type="button" class="nsc-nav-item" data-action="checkin" title="当前模式：${this.prefs.autoCheckinMode === "random" ? "随机鸡腿" : "固定 +5 鸡腿"}（点击立即签到）">
             <span class="nav-left">${I.checkCircle(14)}<span>${checkedToday ? "今日已签到" : "每日签到"}</span></span>
             <span class="nsc-mono" style="font-size:10.5px;color:${checkedToday ? "var(--accent)" : "var(--fg-muted)"}">${checkedToday ? "已签" : this.prefs.autoCheckinMode === "random" ? "随机" : "+5"}</span>
-          </button>`
+          </button>
+          ${this.prefs.enableCalculator !== false ? `<button type="button" class="nsc-nav-item" data-action="open-calculator" title="剩余价值 & 32 币种实时汇率计算器">
+            <span class="nav-left">${I.calc ? I.calc(14) : I.code(14)}<span>价值计算器</span></span>
+          </button>` : ""}
+          ${this.prefs.enableLuckyTools !== false ? (() => {
+            const lBadge = ns.tradeTools ? ns.tradeTools.getLuckyBadgeCount() : 0;
+            return `<button type="button" class="nsc-nav-item" data-action="open-lucky-tracker" title="我发起与参与的抽奖跟踪">
+              <span class="nav-left">${I.star(14)}<span>抽奖跟踪</span></span>
+              ${lBadge > 0 ? `<span class="nsc-badge-count">${lBadge}</span>` : ""}
+            </button>`;
+          })() : ""}`
           }
         </div>
 
@@ -8030,6 +9203,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         <div class="nsc-thread-meta">
           <span class="nsc-meta-left">
             <span class="nsc-cat-tag">${esc(it.categoryName)}</span>
+            ${this.prefs.enableRepliedBadge !== false && ns.tradeTools && ns.tradeTools.hasRepliedPost(it.id) ? `<span class="nsc-replied-pill" title="你曾回复过此主题">已回</span>` : ""}
             ${
               it.authorUID
                 ? `<button type="button" class="nsc-list-author-btn" data-action="open-user-popover" data-popover-trigger="user" data-uid="${it.authorUID}" data-name="${esc(it.author)}" data-avatar="${esc(it.avatar || "")}" title="查看 ${esc(it.author)} 的主页、主题与评论">${esc(it.author)}</button>`
@@ -8546,6 +9720,33 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
           : "";
 
       const opFriend = this.getFriend(p.authorUID, p.author);
+      const tt = ns.tradeTools;
+      const tradeType = isAuthor && this.prefs.enableTradeStatus !== false && tt ? tt.detectTradeType(p.title, p.category) : "";
+      const tradeStatusBtns = tradeType
+        ? (tradeType === "sell"
+            ? `<span class="nsc-trade-status-group"><button type="button" class="nsc-btn sm primary" data-action="set-trade-status" data-status="已出">已出</button><button type="button" class="nsc-btn sm" data-action="set-trade-status" data-status="不出了">不出了</button></span>`
+            : `<span class="nsc-trade-status-group"><button type="button" class="nsc-btn sm primary" data-action="set-trade-status" data-status="已收">已收</button><button type="button" class="nsc-btn sm" data-action="set-trade-status" data-status="不收了">不收了</button></span>`)
+        : "";
+      const luckyDraw = tt ? tt.parseLuckyLinkFromText(p.opMarkdown || p.contentHTML || "") : null;
+      const isLuckyAnnounced = /[【\[]\s*(?:已开奖|开奖)\s*[】\]]/.test(String(p.title || ""));
+      const luckyAnnounceBtn =
+        isAuthor && this.prefs.enableLuckyTools !== false && luckyDraw && luckyDraw.time > 0 && Date.now() >= luckyDraw.time && !isLuckyAnnounced
+          ? `<button type="button" class="nsc-btn sm primary" data-action="open-lucky-announce" title="开奖时间已到，公布中奖名单">🎁 公布中奖</button>`
+          : "";
+      // Auto-detect my replies in loaded comments
+      if (tt && this.state.user && this.state.user.signedIn) {
+        const myUid = Number(this.state.user.uid || 0);
+        const myName = String(this.state.user.username || "").trim();
+        for (const c of p.comments || []) {
+          if ((myUid > 0 && Number(c.authorUID) === myUid) || (myName && c.author === myName)) {
+            tt.recordMyReply(p.id, c.floor);
+          }
+        }
+      }
+      const myFloors = this.prefs.enableRepliedBadge !== false && tt ? tt.getMyReplyFloors(p.id) : [];
+      const myRepliesBarHTML = myFloors.length
+        ? `<div class="nsc-my-replies-bar"><span>我的回复：</span>${myFloors.slice(0, 12).map((fl) => `<button type="button" class="nsc-btn sm" style="height:22px;padding:0 7px;font-size:11px" data-action="jump-my-floor" data-floor="${fl}">#${fl}</button>`).join("")}</div>`
+        : "";
       const opVotes = p.opVotes || { likes: 0, upvotes: 0, dislikes: 0 };
 
       el.innerHTML = `
@@ -8603,6 +9804,8 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
                         ${opFriend ? `<span class="nsc-friend-badge">${I.star(9)}${esc(opFriend.note)}</span>` : ""}
                         <span class="nsc-op-badge">OP</span>
                         <button type="button" class="nsc-floor-badge" data-action="copy-post-link" title="点击复制主楼链接">#0</button>
+                        ${tradeStatusBtns}
+                        ${luckyAnnounceBtn}
                       </div>
                       <div class="nsc-msg-actions">
                         <button type="button" class="nsc-vote-btn" data-action="vote-comment" data-kind="like" data-cid="${p.opCommentId || 0}" data-pid="${p.id}" title="给楼主加鸡腿（消耗鸡腿）">🍗${this.buildVoteCountHTML(opVotes.likes)}</button>
@@ -8618,6 +9821,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
                 : ""
             }
 
+            ${myRepliesBarHTML}
             <div class="nsc-comments-header">
               <span>${comments.length} 条回复${this.prefs.onlyOP ? "（仅楼主）" : ""}</span>
               ${
@@ -8698,6 +9902,8 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
             <button type="button" class="nsc-btn ghost sm ${this.state.replyPreview ? "active" : ""}" data-action="toggle-preview">${this.state.replyPreview ? "编辑" : "预览"}</button>
             <button type="button" class="nsc-btn ghost sm" data-action="open-sticker-picker" data-target="nsc-reply-input" data-popover-trigger="sticker-picker" title="表情与论坛贴图（所有人可见）">${I.smile(14)}<span>表情</span></button>
             <button type="button" class="nsc-btn ghost sm" data-action="open-quick-reply" data-popover-trigger="quick-reply" title="快捷回复">${I.zap(13)}<span>快捷</span></button>
+            ${this.prefs.enableAdminCall !== false ? `<button type="button" class="nsc-btn ghost sm" data-action="open-admin-call" data-target="nsc-reply-input" data-popover-trigger="admin-call" title="快捷 @admin 呼叫管理"><span>@管理</span></button>` : ""}
+            ${this.prefs.enableCalculator !== false ? `<button type="button" class="nsc-btn ghost sm" data-action="open-calculator" data-target="nsc-reply-input" title="剩余价值 & 汇率计算器"><span>计算器</span></button>` : ""}
             <button type="button" class="nsc-btn ghost icon-only" data-action="md-fmt" data-fmt="bold" title="加粗 (Ctrl+B)">${I.bold(13)}</button>
             <button type="button" class="nsc-btn ghost icon-only" data-action="md-fmt" data-fmt="italic" title="斜体 (Ctrl+I)">${I.italic(13)}</button>
             <button type="button" class="nsc-btn ghost icon-only" data-action="md-fmt" data-fmt="strike" title="删除线 (Ctrl+Shift+X)">${I.strike(13)}</button>
@@ -8938,6 +10144,21 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       }
 
       this.popoverHost.style.zIndex = "2147483080";
+      if (p.type === "admin-call") {
+        const presets = (ns.tradeTools && ns.tradeTools.ADMIN_CALL_PRESETS) || [];
+        const rows = presets
+          .map(
+            (it) => `<button type="button" class="nsc-pop-item" data-pop-action="admin-call-insert" data-text="${esc(it.text)}" title="${esc(it.text)}"><span class="text">${esc(it.label)}</span></button>`
+          )
+          .join("");
+        this.popoverHost.innerHTML = `
+          <div class="nsc-popover" style="width:240px">
+            <div style="font-size:12px;font-weight:600;padding-bottom:6px;margin-bottom:4px;border-bottom:1px solid var(--border)">呼叫管理</div>
+            <div class="nsc-pop-qr-list nsc-scroll" style="max-height:280px">${rows}</div>
+          </div>`;
+        this.positionPopover(this.popoverHost.firstElementChild, p.anchorRect, 240);
+        return;
+      }
       if (p.type === "quick-reply") {
         const list = getQuickReplies();
         const rows = list
@@ -8969,9 +10190,10 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       }
 
       if (m.type === "lightbox") {
+        const refPol = ns.resolveImageReferrerPolicy ? ns.resolveImageReferrerPolicy(m.src) : "origin";
         this.modalHost.innerHTML = `
           <div class="nsc-backdrop nsc-lightbox" data-modal-action="close">
-            <img src="${esc(m.src)}" alt="" referrerpolicy="no-referrer">
+            <img src="${esc(m.src)}" alt="" referrerpolicy="${esc(refPol)}">
           </div>`;
         return;
       }
@@ -9217,6 +10439,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
                   </div>
                 </div>
                 <div class="nsc-field nsc-editor-field">
+                  ${this.buildModalTplBarHTML("nsc-new-content", "new")}
                   <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;gap:8px;flex-wrap:wrap">
                     <div class="nsc-editor-mode-bar" role="group" aria-label="编辑模式">
                       <button type="button" class="nsc-editor-mode-btn ${mode === "edit" ? "active" : ""}" data-modal-action="modal-preview-mode" data-mode="edit">编辑</button>
@@ -9287,6 +10510,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
                   </select>
                 </div>
                 <div class="nsc-field nsc-editor-field">
+                  ${this.buildModalTplBarHTML("nsc-edit-content", "edit")}
                   <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;gap:8px;flex-wrap:wrap">
                     <div class="nsc-editor-mode-bar" role="group" aria-label="编辑模式">
                       <button type="button" class="nsc-editor-mode-btn ${mode === "edit" ? "active" : ""}" data-modal-action="modal-preview-mode" data-mode="edit">编辑</button>
@@ -9412,6 +10636,20 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
                   <label>蹲鸡关键词规则（逗号“或”，+“且”）</label>
                   <input id="nsc-set-watch-kw" class="nsc-input" value="${esc(this.prefs.watchKeywords || "")}" placeholder="例如：dmit+eb, 瓦工, rn+10刀">
                 </div>
+                <div style="border-top:1px solid var(--border);padding-top:10px;margin-top:4px">
+                  <div style="font-size:12.5px;font-weight:600;margin-bottom:6px">扩展工具开关</div>
+                  <div class="nsc-switch-row"><div><div style="font-size:12.5px;font-weight:500">出 / 收鸡交易模板</div></div><input id="nsc-set-tpl" type="checkbox" ${this.prefs.enableTradeTemplates !== false ? "checked" : ""}></div>
+                  <div class="nsc-switch-row"><div><div style="font-size:12.5px;font-weight:500">剩余价值 & 汇率计算器</div></div><input id="nsc-set-calc" type="checkbox" ${this.prefs.enableCalculator !== false ? "checked" : ""}></div>
+                  <div class="nsc-switch-row"><div><div style="font-size:12.5px;font-weight:500">抽奖配置 & 开奖跟踪</div></div><input id="nsc-set-lucky" type="checkbox" ${this.prefs.enableLuckyTools !== false ? "checked" : ""}></div>
+                  <div class="nsc-switch-row"><div><div style="font-size:12.5px;font-weight:500">呼叫管理（@admin 快捷菜单）</div></div><input id="nsc-set-admincall" type="checkbox" ${this.prefs.enableAdminCall !== false ? "checked" : ""}></div>
+                  <div class="nsc-switch-row"><div><div style="font-size:12.5px;font-weight:500">交易状态一键切换（已出 / 已收）</div></div><input id="nsc-set-tradestatus" type="checkbox" ${this.prefs.enableTradeStatus !== false ? "checked" : ""}></div>
+                  <div class="nsc-switch-row"><div><div style="font-size:12.5px;font-weight:500">我的回复标记 & 楼层直达</div></div><input id="nsc-set-replied" type="checkbox" ${this.prefs.enableRepliedBadge !== false ? "checked" : ""}></div>
+                </div>
+                <div class="nsc-credit-box">
+                  <div><strong>致谢与参考来源</strong></div>
+                  <div>交易模板、价值计算器、交易状态切换、抽奖配置与跟踪、我的回复标记及呼叫管理功能参考并适配自开源项目 <a href="https://github.com/ruoqianfengshao/nodeseek-issue-template" target="_blank" rel="noopener noreferrer">ruoqianfengshao/nodeseek-issue-template</a>（作者 vico）。</div>
+                  <div>部分交互增强思路参考 <a href="https://greasyfork.org/zh-CN/scripts/567109-nodeseek-pro" target="_blank" rel="noopener noreferrer">Nodeseek Pro</a>；图床粘贴上传接入 <a href="https://www.nodeimage.com" target="_blank" rel="noopener noreferrer">NodeImage</a>。</div>
+                </div>
               </div>
               <div class="nsc-modal-foot">
                 <button type="button" class="nsc-btn" data-modal-action="close">取消</button>
@@ -9419,7 +10657,823 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
               </div>
             </div>
           </div>`;
+        return;
       }
+
+      if (this.renderTradeToolModal(m)) return;
+    }
+
+    buildModalTplBarHTML(targetId, modeKind) {
+      const btns = [];
+      if (this.prefs.enableTradeTemplates !== false) {
+        btns.push(`<button type="button" class="nsc-btn sm" data-modal-action="open-sell-tpl" data-target="${targetId}" data-mode-kind="${modeKind}">出🐔模板</button>`);
+        btns.push(`<button type="button" class="nsc-btn sm" data-modal-action="open-buy-tpl" data-target="${targetId}" data-mode-kind="${modeKind}">收🐔模板</button>`);
+      }
+      if (this.prefs.enableLuckyTools !== false) {
+        btns.push(`<button type="button" class="nsc-btn sm" data-modal-action="open-lucky-config" data-target="${targetId}" data-mode-kind="${modeKind}">🎁 抽奖</button>`);
+      }
+      if (this.prefs.enableCalculator !== false) {
+        btns.push(`<button type="button" class="nsc-btn sm" data-modal-action="open-modal-calc" data-target="${targetId}">计算器</button>`);
+      }
+      if (this.prefs.enableAdminCall !== false) {
+        btns.push(`<button type="button" class="nsc-btn ghost sm" data-modal-action="open-modal-admin-call" data-popover-trigger="admin-call" data-target="${targetId}">@管理</button>`);
+      }
+      return btns.length ? `<div class="nsc-tpl-bar">${btns.join("")}</div>` : "";
+    }
+
+    async handleSetTradeStatus(status, btn) {
+      const p = this.state.post;
+      const tt = ns.tradeTools;
+      if (!p || !tt || !status) return;
+      const nextTitle = tt.applyTradeStatusTitle(p.title, status);
+      if (btn) btn.disabled = true;
+      try {
+        await ns.api.editDiscussion({
+          postId: p.id,
+          title: nextTitle,
+          content: p.opMarkdown || "",
+          rank: Number(p.rank || 0)
+        });
+        this.toast(`已标记为【${status}】`, "success");
+        await this.loadPost(p.id, this.state.postPage || 1, false);
+        this.loadList(true);
+      } catch (err) {
+        if (btn) btn.disabled = false;
+        this.toast(err.message || "更新状态失败", "error");
+      }
+    }
+
+    openCalculatorModal(targetId = "", parentModal = null) {
+      this.closePopover();
+      const tt = ns.tradeTools;
+      if (!tt) return;
+      const saved = {
+        amount: "10",
+        currency: "USD 美元",
+        cycle: "月付",
+        expiryDate: "",
+        tradeDate: tt.todayISO(),
+        fxAmount: "100",
+        fxFrom: "USD 美元"
+      };
+      this.state.modal = { type: "calculator", targetId, parentModal, calc: saved, rates: null, rateStatus: "正在加载实时汇率..." };
+      this.renderModal();
+      tt.fetchExchangeRates("CNY")
+        .then((rates) => {
+          if (this.state.modal && this.state.modal.type === "calculator") {
+            this.state.modal.rates = rates;
+            this.state.modal.rateStatus = `已更新汇率（基准 CNY）`;
+            this.renderModal();
+          }
+        })
+        .catch(() => {
+          if (this.state.modal && this.state.modal.type === "calculator") {
+            this.state.modal.rateStatus = "汇率接口暂不可达，仍可计算原币种剩余价值";
+            this.renderModal();
+          }
+        });
+    }
+
+    openLuckyTrackerModal(tab = "host") {
+      this.closePopover();
+      this.state.modal = { type: "lucky-tracker", tab };
+      this.renderModal();
+    }
+
+    openLuckyAnnounceModal() {
+      const p = this.state.post;
+      const tt = ns.tradeTools;
+      if (!p || !tt) return;
+      const draw = tt.parseLuckyLinkFromText(p.opMarkdown || p.contentHTML || "");
+      if (!draw) {
+        this.toast("未在主楼中找到官方抽奖链接", "error");
+        return;
+      }
+      this.state.modal = {
+        type: "lucky-announce",
+        post: p,
+        draw,
+        luckyUrl: tt.buildLuckyLink(draw, p.id),
+        winnersText: ""
+      };
+      this.renderModal();
+    }
+
+    handleTradeModalAction(act, btn) {
+      const tt = ns.tradeTools;
+      if (!tt) return false;
+      const m = this.state.modal;
+
+      if (act === "open-modal-admin-call") {
+        this.openPopover({
+          type: "admin-call",
+          targetId: btn.dataset.target || "nsc-new-content",
+          anchorRect: btn.getBoundingClientRect()
+        });
+        return true;
+      }
+
+      if (act === "open-modal-calc") {
+        this.syncModalDraftFields();
+        this.openCalculatorModal(btn.dataset.target || "nsc-new-content", m);
+        return true;
+      }
+
+      if (act === "open-sell-tpl") {
+        this.syncModalDraftFields();
+        const savedDraft = tt.readLS(tt.STORAGE_KEYS.sellDraft, null);
+        const savedTG = tt.readLS(tt.STORAGE_KEYS.tgContact, "");
+        let machines = (savedDraft && Array.isArray(savedDraft.machines) && savedDraft.machines.length)
+          ? savedDraft.machines
+          : [tt.emptyMachine()];
+        let tgContact = (savedDraft && savedDraft.tgContact) || savedTG || "";
+        let postRemarks = (savedDraft && savedDraft.postRemarks) || "";
+        // Auto-restore from existing markdown when editing an existing sell post
+        if (m && m.type === "edit") {
+          const parsed = tt.parseSellMarkdownToForm(m.editContent !== undefined ? m.editContent : (m.post && m.post.opMarkdown) || "");
+          if (parsed) {
+            machines = parsed.machines;
+            if (parsed.tgContact) tgContact = parsed.tgContact;
+            if (parsed.postRemarks) postRemarks = parsed.postRemarks;
+          }
+        }
+        this.state.modal = {
+          type: "sell-tpl",
+          targetId: btn.dataset.target || "nsc-new-content",
+          parentModal: m,
+          machines,
+          activeIdx: 0,
+          format: (savedDraft && savedDraft.format) || "text",
+          tgContact,
+          postRemarks,
+          titleFields: (savedDraft && savedDraft.titleFields) || tt.DEFAULT_SELL_TITLE_FIELDS.slice(),
+          cardTheme: "emerald",
+          cardDataUrl: "",
+          rates: null
+        };
+        this.renderModal();
+        tt.fetchExchangeRates("CNY").then((r) => {
+          if (this.state.modal && this.state.modal.type === "sell-tpl") {
+            this.state.modal.rates = r;
+            this.renderModal();
+          }
+        }).catch(() => {});
+        return true;
+      }
+
+      if (act === "open-buy-tpl") {
+        this.syncModalDraftFields();
+        const savedTG = tt.readLS(tt.STORAGE_KEYS.tgContact, "");
+        const savedBuy = tt.readLS(tt.STORAGE_KEYS.buyDraft, null);
+        this.state.modal = {
+          type: "buy-tpl",
+          targetId: btn.dataset.target || "nsc-new-content",
+          parentModal: m,
+          form: Object.assign({
+            vendor: "", model: "", cpu: "", memory: "", disk: "", bandwidth: "", traffic: "",
+            renewalAmount: "", renewalCycle: "年付", currency: "USD 美元",
+            priceMode: "remainingValue", priceValue: "",
+            tags: [], remarks: "", tgContact: savedTG || "",
+            titleFields: tt.DEFAULT_BUY_TITLE_FIELDS.slice()
+          }, savedBuy || {})
+        };
+        this.renderModal();
+        return true;
+      }
+
+      if (act === "open-lucky-config") {
+        this.syncModalDraftFields();
+        this.state.modal = {
+          type: "lucky-config",
+          targetId: btn.dataset.target || "nsc-new-content",
+          parentModal: m,
+          cfg: {
+            heading: tt.LUCKY_DEFAULT_HEADING,
+            timeInput: tt.luckyDefaultTimeInput(),
+            count: 1,
+            start: 1,
+            dedupe: true,
+            reply: "any",
+            replyText: "",
+            requireLike: false,
+            fallback: true,
+            position: "end",
+            show: { participation: true, time: true, count: true }
+          }
+        };
+        this.renderModal();
+        return true;
+      }
+
+      if (act === "tpl-back") {
+        if (m && m.parentModal) {
+          this.state.modal = m.parentModal;
+          this.renderModal();
+        } else {
+          this.state.modal = null;
+          this.renderModal();
+        }
+        return true;
+      }
+
+      // Sell template actions
+      if (m && m.type === "sell-tpl") {
+        if (act === "sell-sync") { this.syncSellTplFromDOM(); return true; }
+        if (act === "sell-tab") { this.syncSellTplFromDOM(); m.activeIdx = Number(btn.dataset.idx || 0); m.cardDataUrl = ""; this.renderModal(); return true; }
+        if (act === "sell-add-machine") { this.syncSellTplFromDOM(); m.machines.push(tt.emptyMachine()); m.activeIdx = m.machines.length - 1; m.cardDataUrl = ""; this.renderModal(); return true; }
+        if (act === "sell-del-machine") {
+          this.syncSellTplFromDOM();
+          if (m.machines.length > 1) { m.machines.splice(m.activeIdx, 1); m.activeIdx = Math.max(0, m.activeIdx - 1); m.cardDataUrl = ""; this.renderModal(); }
+          return true;
+        }
+        if (act === "sell-format") { this.syncSellTplFromDOM(); m.format = btn.dataset.fmt || "text"; this.renderModal(); return true; }
+        if (act === "sell-toggle-tag") {
+          this.syncSellTplFromDOM();
+          const tag = btn.dataset.tag || "";
+          const cur = m.machines[m.activeIdx];
+          if (cur && tag) {
+            cur.transferTags = Array.isArray(cur.transferTags) ? cur.transferTags.slice() : [];
+            const idx = cur.transferTags.indexOf(tag);
+            if (idx >= 0) cur.transferTags.splice(idx, 1);
+            else {
+              const grp = tt.SELL_TAG_GROUPS[tag];
+              if (grp) cur.transferTags = cur.transferTags.filter((t) => tt.SELL_TAG_GROUPS[t] !== grp);
+              cur.transferTags.push(tag);
+            }
+          }
+          this.renderModal();
+          return true;
+        }
+        if (act === "sell-gen-card") {
+          this.syncSellTplFromDOM();
+          const cur = m.machines[m.activeIdx];
+          const calc = tt.calcRemainingValue(cur);
+          if (!calc) { this.toast("请先填写续费金额、周期和到期日期", "error"); return true; }
+          const cny = m.rates ? tt.convertCurrency(calc.value, tt.currencyCode(cur.currency), "CNY", m.rates) : null;
+          tt.renderValueCardDataURL(cur, calc, m.cardTheme || "emerald", cny)
+            .then((url) => { m.cardDataUrl = url; this.renderModal(); this.toast("已生成剩余价值卡片", "success"); })
+            .catch(() => this.toast("生成卡片失败", "error"));
+          return true;
+        }
+        if (act === "sell-theme") { this.syncSellTplFromDOM(); m.cardTheme = btn.dataset.theme || "emerald"; this.renderModal(); return true; }
+        if (act === "sell-download-card" && m.cardDataUrl) {
+          const a = document.createElement("a");
+          a.href = m.cardDataUrl;
+          a.download = `vps-value-${Date.now()}.png`;
+          a.click();
+          return true;
+        }
+        if (act === "sell-apply") {
+          this.syncSellTplFromDOM();
+          if (m.tgContact) tt.writeLS(tt.STORAGE_KEYS.tgContact, m.tgContact);
+          tt.writeLS(tt.STORAGE_KEYS.sellDraft, {
+            machines: m.machines, format: m.format, tgContact: m.tgContact, postRemarks: m.postRemarks, titleFields: m.titleFields
+          });
+          const title = tt.buildSellTitle(m.machines, { titleFields: m.titleFields });
+          const applyWithCard = (cardMarkdown) => {
+            const md = tt.buildSellMarkdown(m.machines, { format: m.format, tgContact: m.tgContact, postRemarks: m.postRemarks, cardMarkdown }, m.rates);
+            const parent = m.parentModal;
+            if (parent && parent.type === "new") {
+              parent.title = title;
+              parent.content = md;
+              parent.category = "trade";
+              this.state.modal = parent;
+              this.renderModal();
+              this.toast("已填入出🐔模板", "success");
+            } else if (parent && parent.type === "edit") {
+              parent.editTitle = title;
+              parent.editContent = md;
+              this.state.modal = parent;
+              this.renderModal();
+              this.toast("已回填出🐔模板", "success");
+            } else {
+              this.state.modal = null;
+              this.renderModal();
+            }
+          };
+          if (m.cardDataUrl && btn.dataset.uploadCard === "1") {
+            fetch(m.cardDataUrl).then((r) => r.blob()).then((b) => this.uploadImageFile(new File([b], "value-card.png", { type: "image/png" })))
+              .then((imgMd) => applyWithCard(imgMd || ""))
+              .catch(() => { this.toast("卡片上传失败，已先填入文字内容", "error"); applyWithCard(""); });
+          } else {
+            applyWithCard("");
+          }
+          return true;
+        }
+      }
+
+      // Buy template actions
+      if (m && m.type === "buy-tpl") {
+        if (act === "buy-toggle-tag") {
+          this.syncBuyTplFromDOM();
+          const tag = btn.dataset.tag || "";
+          const f = m.form;
+          f.tags = Array.isArray(f.tags) ? f.tags.slice() : [];
+          const idx = f.tags.indexOf(tag);
+          if (idx >= 0) f.tags.splice(idx, 1);
+          else {
+            const grp = tt.BUY_TAG_GROUPS[tag];
+            if (grp) f.tags = f.tags.filter((t) => tt.BUY_TAG_GROUPS[t] !== grp);
+            f.tags.push(tag);
+          }
+          this.renderModal();
+          return true;
+        }
+        if (act === "buy-toggle-tfield") {
+          this.syncBuyTplFromDOM();
+          const key = btn.dataset.field || "";
+          const f = m.form;
+          f.titleFields = Array.isArray(f.titleFields) ? f.titleFields.slice() : tt.DEFAULT_BUY_TITLE_FIELDS.slice();
+          const idx = f.titleFields.indexOf(key);
+          if (idx >= 0) f.titleFields.splice(idx, 1);
+          else f.titleFields.push(key);
+          this.renderModal();
+          return true;
+        }
+        if (act === "buy-apply") {
+          this.syncBuyTplFromDOM();
+          if (m.form.tgContact) tt.writeLS(tt.STORAGE_KEYS.tgContact, m.form.tgContact);
+          tt.writeLS(tt.STORAGE_KEYS.buyDraft, m.form);
+          const title = tt.buildBuyTitle(m.form);
+          const md = tt.buildBuyMarkdown(m.form);
+          const parent = m.parentModal;
+          if (parent && parent.type === "new") {
+            parent.title = title; parent.content = md; parent.category = "trade";
+            this.state.modal = parent; this.renderModal(); this.toast("已填入收🐔模板", "success");
+          } else if (parent && parent.type === "edit") {
+            parent.editTitle = title; parent.editContent = md;
+            this.state.modal = parent; this.renderModal(); this.toast("已回填收🐔模板", "success");
+          } else {
+            this.state.modal = null; this.renderModal();
+          }
+          return true;
+        }
+      }
+
+      // Calculator actions
+      if (m && m.type === "calculator") {
+        if (act === "calc-refresh") {
+          this.syncCalcFromDOM();
+          const res = tt.calcRemainingValue({
+            renewalAmount: m.calc.amount, renewalCycle: m.calc.cycle, expiryDate: m.calc.expiryDate, tradeDate: m.calc.tradeDate
+          });
+          m.lastResult = res;
+          this.renderModal();
+          return true;
+        }
+        if (act === "calc-copy" || act === "calc-insert") {
+          this.syncCalcFromDOM();
+          const res = tt.calcRemainingValue({
+            renewalAmount: m.calc.amount, renewalCycle: m.calc.cycle, expiryDate: m.calc.expiryDate, tradeDate: m.calc.tradeDate
+          });
+          const code = tt.currencyCode(m.calc.currency);
+          const cny = res && m.rates ? tt.convertCurrency(res.value, code, "CNY", m.rates) : null;
+          const summary = res
+            ? `剩余价值计算：${code} ${tt.fmtMoney(m.calc.amount)}/${m.calc.cycle}，到期 ${m.calc.expiryDate}，剩 ${res.daysLeft} 天（${res.cyclesLeft.toFixed(2)} 周期），剩余价值约 ${code} ${tt.fmtMoney(res.value)}${cny !== null && code !== "CNY" ? `（≈ ¥${tt.fmtMoney(cny)}）` : ""}`
+            : "";
+          if (!summary) { this.toast("请先填写续费金额和到期日期", "error"); return true; }
+          if (act === "calc-copy") {
+            navigator.clipboard.writeText(summary).then(() => this.toast("已复制计算结果", "success")).catch(() => {});
+          } else if (m.parentModal && (m.parentModal.type === "new" || m.parentModal.type === "edit")) {
+            if (m.parentModal.type === "new") m.parentModal.content = `${m.parentModal.content || ""}\n\n${summary}`.trim();
+            else m.parentModal.editContent = `${m.parentModal.editContent || ""}\n\n${summary}`.trim();
+            this.state.modal = m.parentModal; this.renderModal(); this.toast("已插入计算结果", "success");
+          } else {
+            this.state.modal = null; this.renderModal();
+            const ta = this.shadow.getElementById(m.targetId || "nsc-reply-input");
+            if (ta) { this.state.composerExpanded = true; this.renderComposerState(); const fresh = this.shadow.getElementById("nsc-reply-input"); if (fresh) this.insertAtTextarea(fresh, summary); }
+            else navigator.clipboard.writeText(summary).catch(() => {});
+            this.toast("已插入计算结果", "success");
+          }
+          return true;
+        }
+      }
+
+      // Lucky config actions
+      if (m && m.type === "lucky-config") {
+        if (act === "lucky-refresh") { this.syncLuckyFromDOM(); this.renderModal(); return true; }
+        if (act === "lucky-apply") {
+          this.syncLuckyFromDOM();
+          const ts = tt.luckyTimestampFromInput(m.cfg.timeInput);
+          if (!ts || ts <= Date.now()) {
+            this.toast("请选择一个晚于当前时间的开奖时间", "error");
+            return true;
+          }
+          const cfgNorm = Object.assign({}, m.cfg, { time: ts });
+          const pid = m.parentModal && m.parentModal.type === "edit" && m.parentModal.post ? m.parentModal.post.id : tt.LUCKY_PLACEHOLDER;
+          const block = tt.buildLuckyMarkdown(cfgNorm, pid);
+          const parent = m.parentModal;
+          if (parent && (parent.type === "new" || parent.type === "edit")) {
+            const key = parent.type === "new" ? "content" : "editContent";
+            const old = String(parent[key] || "").trim();
+            parent[key] = cfgNorm.position === "start" ? `${block}\n\n${old}`.trim() : `${old}\n\n${block}`.trim();
+            if (parent.type === "edit" && parent.post && parent.post.id) {
+              tt.upsertLuckyRecord({ postId: parent.post.id, title: parent.editTitle || parent.post.title, role: "host", time: ts, count: cfgNorm.count, start: cfgNorm.start, dedupe: cfgNorm.dedupe });
+            }
+            this.state.modal = parent;
+            this.renderModal();
+            this.toast(pid === tt.LUCKY_PLACEHOLDER ? "已插入抽奖模板（发帖后自动补全链接）" : "已插入抽奖模板", "success");
+          }
+          return true;
+        }
+      }
+
+      // Lucky tracker actions
+      if (m && m.type === "lucky-tracker") {
+        if (act === "lucky-tab") { m.tab = btn.dataset.tab || "host"; this.renderModal(); return true; }
+        if (act === "lucky-open-post") {
+          const pid = Number(btn.dataset.postId || 0);
+          if (pid) { tt.markLuckyViewed(pid); this.state.modal = null; this.renderModal(); this.renderSidebar(); this.openPost(pid, 1); }
+          return true;
+        }
+        if (act === "lucky-del") {
+          tt.removeLuckyRecord(btn.dataset.postId, btn.dataset.role);
+          this.renderModal();
+          this.renderSidebar();
+          return true;
+        }
+      }
+
+      // Lucky announce action
+      if (m && m.type === "lucky-announce") {
+        if (act === "lucky-submit-announce") {
+          const ta = this.modalHost.querySelector("#nsc-lucky-winners");
+          const rawLines = ((ta && ta.value) || "").split(/\n+/).map((l) => l.trim()).filter(Boolean);
+          if (!rawLines.length) { this.toast("请至少填写一位中奖者", "error"); return true; }
+          const winners = rawLines.map((line) => {
+            const fm = line.match(/#?(\d+)/);
+            const nm = line.replace(/^@/, "").replace(/\s*#?\d+.*$/, "").trim();
+            return { name: nm || line.replace(/^@/, ""), floor: fm ? Number(fm[1]) : 0 };
+          });
+          const ann = tt.buildLuckyAnnounce(m.post.title, m.post.opMarkdown || "", winners, m.post.id);
+          btn.disabled = true;
+          ns.api.editDiscussion({ postId: m.post.id, title: ann.title, content: ann.content, rank: Number(m.post.rank || 0) })
+            .then(() => {
+              tt.upsertLuckyRecord({ postId: m.post.id, role: "host", announced: true, viewed: true });
+              this.toast("已公布中奖名单并更新标题【已开奖】", "success");
+              this.state.modal = null;
+              this.renderModal();
+              this.renderSidebar();
+              this.loadPost(m.post.id, 1, false);
+            })
+            .catch((err) => { btn.disabled = false; this.toast(err.message || "公布失败", "error"); });
+          return true;
+        }
+      }
+
+      return false;
+    }
+
+    syncSellTplFromDOM() {
+      const m = this.state.modal;
+      if (!m || m.type !== "sell-tpl") return;
+      const cur = m.machines[m.activeIdx];
+      if (!cur) return;
+      const q = (id) => { const el = this.modalHost.querySelector(`#${id}`); return el ? el.value.trim() : undefined; };
+      ["vendor", "model", "cpu", "memory", "disk", "bandwidth", "traffic", "remainingTraffic", "renewalCycle", "renewalAmount", "currency", "expiryDate", "tradeDate", "nqUrl", "tqUrl", "askingPrice", "askingPremium", "remarks"].forEach((k) => {
+        const v = q(`nsc-st-${k}`);
+        if (v !== undefined) cur[k] = v;
+      });
+      const tg = q("nsc-st-tgContact"); if (tg !== undefined) m.tgContact = tg;
+      const pr = q("nsc-st-postRemarks"); if (pr !== undefined) m.postRemarks = pr;
+    }
+
+    syncBuyTplFromDOM() {
+      const m = this.state.modal;
+      if (!m || m.type !== "buy-tpl") return;
+      const q = (id) => { const el = this.modalHost.querySelector(`#${id}`); return el ? el.value.trim() : undefined; };
+      ["vendor", "model", "cpu", "memory", "disk", "bandwidth", "traffic", "renewalAmount", "renewalCycle", "currency", "priceMode", "priceValue", "remarks", "tgContact"].forEach((k) => {
+        const v = q(`nsc-bt-${k}`);
+        if (v !== undefined) m.form[k] = v;
+      });
+    }
+
+    syncCalcFromDOM() {
+      const m = this.state.modal;
+      if (!m || m.type !== "calculator") return;
+      const q = (id) => { const el = this.modalHost.querySelector(`#${id}`); return el ? el.value.trim() : undefined; };
+      ["amount", "currency", "cycle", "expiryDate", "tradeDate", "fxAmount", "fxFrom"].forEach((k) => {
+        const v = q(`nsc-calc-${k}`);
+        if (v !== undefined) m.calc[k] = v;
+      });
+    }
+
+    syncLuckyFromDOM() {
+      const m = this.state.modal;
+      if (!m || m.type !== "lucky-config") return;
+      const q = (id) => this.modalHost.querySelector(`#${id}`);
+      const c = m.cfg;
+      if (q("nsc-lk-heading")) c.heading = q("nsc-lk-heading").value;
+      if (q("nsc-lk-time")) c.timeInput = q("nsc-lk-time").value;
+      if (q("nsc-lk-count")) c.count = Math.max(1, Number(q("nsc-lk-count").value) || 1);
+      if (q("nsc-lk-start")) c.start = Math.max(0, Number(q("nsc-lk-start").value) || 0);
+      if (q("nsc-lk-dedupe")) c.dedupe = q("nsc-lk-dedupe").checked;
+      if (q("nsc-lk-reply")) c.reply = q("nsc-lk-reply").value;
+      if (q("nsc-lk-replyText")) c.replyText = q("nsc-lk-replyText").value.trim();
+      if (q("nsc-lk-like")) c.requireLike = q("nsc-lk-like").checked;
+      if (q("nsc-lk-fallback")) c.fallback = q("nsc-lk-fallback").checked;
+      if (q("nsc-lk-position")) c.position = q("nsc-lk-position").value;
+      c.show = c.show || {};
+      if (q("nsc-lk-sp")) c.show.participation = q("nsc-lk-sp").checked;
+      if (q("nsc-lk-st")) c.show.time = q("nsc-lk-st").checked;
+      if (q("nsc-lk-sc")) c.show.count = q("nsc-lk-sc").checked;
+    }
+
+    renderTradeToolModal(m) {
+      const tt = ns.tradeTools;
+      if (!tt) return false;
+      const dl = (id, arr) => `<datalist id="${id}">${arr.map((v) => `<option value="${esc(v)}">`).join("")}</datalist>`;
+
+      if (m.type === "sell-tpl") {
+        const cur = m.machines[m.activeIdx] || tt.emptyMachine();
+        const calc = tt.calcRemainingValue(cur);
+        const code = tt.currencyCode(cur.currency);
+        const cnyVal = calc && m.rates ? tt.convertCurrency(calc.value, code, "CNY", m.rates) : null;
+        const tabs = m.machines.map((mc, i) => `<button type="button" class="nsc-tpl-tab ${i === m.activeIdx ? "active" : ""}" data-modal-action="sell-tab" data-idx="${i}">#${i + 1} ${esc(mc.model || mc.vendor || "未命名")}</button>`).join("");
+        const tagChips = tt.SELL_PRESET_TAGS.map((tg) => `<button type="button" class="nsc-tag-chip ${(cur.transferTags || []).includes(tg) ? "active" : ""}" data-modal-action="sell-toggle-tag" data-tag="${esc(tg)}">${esc(tg)}</button>`).join("");
+        const themeBtns = Object.entries(tt.VALUE_CARD_THEMES).map(([k, v]) => `<button type="button" class="nsc-tag-chip ${(m.cardTheme || "emerald") === k ? "active" : ""}" data-modal-action="sell-theme" data-theme="${k}">${v.label}</button>`).join("");
+        const previewTitle = tt.buildSellTitle(m.machines, { titleFields: m.titleFields });
+        this.modalHost.innerHTML = `
+          <div class="nsc-backdrop">
+            <div class="nsc-modal wide" style="max-width:780px">
+              <div class="nsc-modal-head">
+                <span>出🐔模板（参考 NodeSeek Issue Templates）</span>
+                <button type="button" class="nsc-btn ghost icon-only" data-modal-action="tpl-back">${I.close(15)}</button>
+              </div>
+              <div class="nsc-modal-body nsc-scroll" style="max-height:72vh">
+                <div class="nsc-tpl-tabs">
+                  ${tabs}
+                  <button type="button" class="nsc-btn sm" data-modal-action="sell-add-machine">+ 添加机器</button>
+                  ${m.machines.length > 1 ? `<button type="button" class="nsc-btn ghost sm" data-modal-action="sell-del-machine">删除当前</button>` : ""}
+                  <div style="margin-left:auto;display:flex;gap:4px">
+                    <button type="button" class="nsc-btn sm ${m.format === "text" ? "active" : ""}" data-modal-action="sell-format" data-fmt="text">文本</button>
+                    <button type="button" class="nsc-btn sm ${m.format === "table" ? "active" : ""}" data-modal-action="sell-format" data-fmt="table">表格</button>
+                  </div>
+                </div>
+                ${dl("dl-vendors", tt.OPTIONS.vendors)}${dl("dl-cpu", tt.OPTIONS.cpu)}${dl("dl-mem", tt.OPTIONS.memory)}${dl("dl-disk", tt.OPTIONS.disk)}${dl("dl-bw", tt.OPTIONS.bandwidth)}${dl("dl-tr", tt.OPTIONS.traffic)}
+                <div class="nsc-tpl-grid">
+                  <div class="nsc-field"><label>厂商</label><input id="nsc-st-vendor" list="dl-vendors" class="nsc-input" value="${esc(cur.vendor)}" placeholder="DMIT / 搬瓦工..."></div>
+                  <div class="nsc-field"><label>型号</label><input id="nsc-st-model" class="nsc-input" value="${esc(cur.model)}" placeholder="如 LAX.Pro"></div>
+                  <div class="nsc-field"><label>CPU</label><input id="nsc-st-cpu" list="dl-cpu" class="nsc-input" value="${esc(cur.cpu)}" placeholder="1C"></div>
+                  <div class="nsc-field"><label>内存</label><input id="nsc-st-memory" list="dl-mem" class="nsc-input" value="${esc(cur.memory)}" placeholder="1G"></div>
+                  <div class="nsc-field"><label>硬盘</label><input id="nsc-st-disk" list="dl-disk" class="nsc-input" value="${esc(cur.disk)}" placeholder="20G"></div>
+                  <div class="nsc-field"><label>带宽</label><input id="nsc-st-bandwidth" list="dl-bw" class="nsc-input" value="${esc(cur.bandwidth)}" placeholder="1G"></div>
+                  <div class="nsc-field"><label>总流量</label><input id="nsc-st-traffic" list="dl-tr" class="nsc-input" value="${esc(cur.traffic)}" placeholder="1T"></div>
+                  <div class="nsc-field"><label>剩余流量（可选）</label><input id="nsc-st-remainingTraffic" class="nsc-input" value="${esc(cur.remainingTraffic)}" placeholder="800G"></div>
+                </div>
+                <div class="nsc-tpl-grid">
+                  <div class="nsc-field"><label>续费周期</label><select id="nsc-st-renewalCycle" class="nsc-select">${tt.OPTIONS.renewalCycle.map((c) => `<option ${cur.renewalCycle === c ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+                  <div class="nsc-field"><label>续费金额</label><input id="nsc-st-renewalAmount" type="number" step="0.01" class="nsc-input" value="${esc(cur.renewalAmount)}" placeholder="0.00"></div>
+                  <div class="nsc-field"><label>币种</label><select id="nsc-st-currency" class="nsc-select">${Object.keys(tt.SELL_CURRENCIES).map((c) => `<option ${cur.currency === c ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+                  <div class="nsc-field"><label>到期日期</label><input id="nsc-st-expiryDate" type="date" class="nsc-input" value="${esc(cur.expiryDate)}"></div>
+                  <div class="nsc-field"><label>交易日</label><input id="nsc-st-tradeDate" type="date" class="nsc-input" value="${esc(cur.tradeDate || tt.todayISO())}"></div>
+                  <div class="nsc-field"><label>预出总价（¥）</label><input id="nsc-st-askingPrice" type="number" step="0.01" class="nsc-input" value="${esc(cur.askingPrice)}" placeholder="一口价"></div>
+                  <div class="nsc-field"><label>或溢价（¥）</label><input id="nsc-st-askingPremium" type="number" step="0.01" class="nsc-input" value="${esc(cur.askingPremium)}" placeholder="溢价"></div>
+                  <div class="nsc-field"><label>TG 联系（自动记忆）</label><input id="nsc-st-tgContact" class="nsc-input" value="${esc(m.tgContact)}" placeholder="@username"></div>
+                </div>
+                <div class="nsc-rv-banner">
+                  <div>
+                    <div style="font-size:11px;color:var(--fg-muted)">剩余价值预览（点击「生成卡片」可刷新计算）</div>
+                    <div class="nsc-rv-val">${calc ? `${code} ${tt.fmtMoney(calc.value)}${cnyVal !== null && code !== "CNY" ? ` ≈ ¥${tt.fmtMoney(cnyVal)}` : ""}` : "填写续费与到期日自动计算"}</div>
+                    ${calc ? `<div style="font-size:11px;color:var(--fg-muted)">剩 ${calc.daysLeft} 天 / ${calc.cyclesLeft.toFixed(2)} 周期</div>` : ""}
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    ${themeBtns}
+                    <button type="button" class="nsc-btn sm" data-modal-action="sell-gen-card">生成价值卡片</button>
+                    ${m.cardDataUrl ? `<button type="button" class="nsc-btn sm" data-modal-action="sell-download-card">下载 PNG</button>` : ""}
+                  </div>
+                </div>
+                ${m.cardDataUrl ? `<img class="nsc-card-preview-img" src="${m.cardDataUrl}" alt="剩余价值卡片预览">` : ""}
+                <div class="nsc-tpl-grid cols-2">
+                  <div class="nsc-field"><label>NQ 地址（可选）</label><input id="nsc-st-nqUrl" type="url" class="nsc-input" value="${esc(cur.nqUrl)}" placeholder="https://..."></div>
+                  <div class="nsc-field"><label>TQ 地址（可选）</label><input id="nsc-st-tqUrl" type="url" class="nsc-input" value="${esc(cur.tqUrl)}" placeholder="https://..."></div>
+                </div>
+                <div class="nsc-field"><label>交易标签</label><div class="nsc-tag-chips">${tagChips}</div></div>
+                <div class="nsc-tpl-grid cols-2" style="margin-top:8px">
+                  <div class="nsc-field"><label>单机备注</label><input id="nsc-st-remarks" class="nsc-input" value="${esc(cur.remarks)}" placeholder="如：IP 纯净"></div>
+                  <div class="nsc-field"><label>整贴备注</label><input id="nsc-st-postRemarks" class="nsc-input" value="${esc(m.postRemarks)}" placeholder="适用于整帖说明"></div>
+                </div>
+                <div class="nsc-field-hint">标题预览：${esc(previewTitle)}</div>
+              </div>
+              <div class="nsc-modal-foot">
+                <button type="button" class="nsc-btn" data-modal-action="tpl-back">返回编辑</button>
+                ${m.cardDataUrl ? `<button type="button" class="nsc-btn" data-modal-action="sell-apply" data-upload-card="1">上传卡片并填入</button>` : ""}
+                <button type="button" class="nsc-btn primary" data-modal-action="sell-apply">填入编辑器</button>
+              </div>
+            </div>
+          </div>`;
+        return true;
+      }
+
+      if (m.type === "buy-tpl") {
+        const f = m.form;
+        const tagChips = tt.BUY_PRESET_TAGS.map((tg) => `<button type="button" class="nsc-tag-chip ${(f.tags || []).includes(tg) ? "active" : ""}" data-modal-action="buy-toggle-tag" data-tag="${esc(tg)}">${esc(tg)}</button>`).join("");
+        const tfieldChips = tt.BUY_TITLE_FIELD_OPTIONS.map(([k, lbl]) => `<button type="button" class="nsc-title-field-chip ${(f.titleFields || []).includes(k) ? "active" : ""}" data-modal-action="buy-toggle-tfield" data-field="${k}">${lbl}</button>`).join("");
+        this.modalHost.innerHTML = `
+          <div class="nsc-backdrop">
+            <div class="nsc-modal wide" style="max-width:680px">
+              <div class="nsc-modal-head">
+                <span>收🐔模板</span>
+                <button type="button" class="nsc-btn ghost icon-only" data-modal-action="tpl-back">${I.close(15)}</button>
+              </div>
+              <div class="nsc-modal-body nsc-scroll" style="max-height:72vh">
+                <div class="nsc-tpl-grid">
+                  <div class="nsc-field"><label>厂商</label><input id="nsc-bt-vendor" class="nsc-input" value="${esc(f.vendor)}" placeholder="搬瓦工 / DMIT..."></div>
+                  <div class="nsc-field"><label>型号</label><input id="nsc-bt-model" class="nsc-input" value="${esc(f.model)}" placeholder="如 Megabox"></div>
+                  <div class="nsc-field"><label>CPU</label><input id="nsc-bt-cpu" class="nsc-input" value="${esc(f.cpu)}" placeholder="1C"></div>
+                  <div class="nsc-field"><label>内存</label><input id="nsc-bt-memory" class="nsc-input" value="${esc(f.memory)}" placeholder="1G"></div>
+                  <div class="nsc-field"><label>硬盘</label><input id="nsc-bt-disk" class="nsc-input" value="${esc(f.disk)}" placeholder="20G"></div>
+                  <div class="nsc-field"><label>带宽</label><input id="nsc-bt-bandwidth" class="nsc-input" value="${esc(f.bandwidth)}" placeholder="1G"></div>
+                  <div class="nsc-field"><label>流量</label><input id="nsc-bt-traffic" class="nsc-input" value="${esc(f.traffic)}" placeholder="1T"></div>
+                  <div class="nsc-field"><label>TG 联系</label><input id="nsc-bt-tgContact" class="nsc-input" value="${esc(f.tgContact)}" placeholder="@username"></div>
+                </div>
+                <div class="nsc-tpl-grid">
+                  <div class="nsc-field"><label>参考续费</label><input id="nsc-bt-renewalAmount" type="number" step="0.01" class="nsc-input" value="${esc(f.renewalAmount)}" placeholder="可选"></div>
+                  <div class="nsc-field"><label>周期</label><select id="nsc-bt-renewalCycle" class="nsc-select">${tt.OPTIONS.renewalCycle.map((c) => `<option ${f.renewalCycle === c ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+                  <div class="nsc-field"><label>币种</label><select id="nsc-bt-currency" class="nsc-select">${Object.keys(tt.SELL_CURRENCIES).map((c) => `<option ${f.currency === c ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+                  <div class="nsc-field"><label>收购方式</label><select id="nsc-bt-priceMode" class="nsc-select">${tt.BUY_PRICE_MODES.map(([v, l]) => `<option value="${v}" ${f.priceMode === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+                </div>
+                <div class="nsc-tpl-grid cols-2">
+                  <div class="nsc-field"><label>金额 / 折数（按方式选填）</label><input id="nsc-bt-priceValue" type="number" step="0.1" class="nsc-input" value="${esc(f.priceValue)}" placeholder="如 8.5 折或 50 元"></div>
+                  <div class="nsc-field"><label>备注</label><input id="nsc-bt-remarks" class="nsc-input" value="${esc(f.remarks)}" placeholder="其他说明"></div>
+                </div>
+                <div class="nsc-field"><label>交易要求</label><div class="nsc-tag-chips">${tagChips}</div></div>
+                <div class="nsc-field" style="margin-top:8px"><label>标题包含字段</label><div class="nsc-title-field-chips">${tfieldChips}</div></div>
+                <div class="nsc-field-hint">标题预览：${esc(tt.buildBuyTitle(f))}</div>
+              </div>
+              <div class="nsc-modal-foot">
+                <button type="button" class="nsc-btn" data-modal-action="tpl-back">返回编辑</button>
+                <button type="button" class="nsc-btn primary" data-modal-action="buy-apply">填入编辑器</button>
+              </div>
+            </div>
+          </div>`;
+        return true;
+      }
+
+      if (m.type === "calculator") {
+        const c = m.calc;
+        const res = tt.calcRemainingValue({ renewalAmount: c.amount, renewalCycle: c.cycle, expiryDate: c.expiryDate, tradeDate: c.tradeDate });
+        const code = tt.currencyCode(c.currency);
+        const cny = res && m.rates ? tt.convertCurrency(res.value, code, "CNY", m.rates) : null;
+        const fxAmt = Number(c.fxAmount || 0);
+        const fxTargets = ["CNY 人民币", "USD 美元", "EUR 欧元", "HKD 港元", "JPY 日元", "GBP 英镑", "SGD 新加坡元", "TWD 新台币", "CAD 加拿大元", "AUD 澳元", "KRW 韩元", "MYR 马来西亚林吉特"];
+        const fxCards = fxTargets.map((lbl) => {
+          const tc = tt.currencyCode(lbl);
+          const v = m.rates ? tt.convertCurrency(fxAmt, c.fxFrom, tc, m.rates) : null;
+          return `<div class="nsc-calc-rate-card"><small>${esc(lbl)}</small>${v !== null ? tt.fmtMoney(v) : "--"}</div>`;
+        }).join("");
+        this.modalHost.innerHTML = `
+          <div class="nsc-backdrop">
+            <div class="nsc-modal wide" style="max-width:640px">
+              <div class="nsc-modal-head">
+                <span>剩余价值 & 32 币种实时汇率计算器</span>
+                <button type="button" class="nsc-btn ghost icon-only" data-modal-action="tpl-back">${I.close(15)}</button>
+              </div>
+              <div class="nsc-modal-body nsc-scroll" style="max-height:74vh">
+                <div class="nsc-tpl-grid">
+                  <div class="nsc-field"><label>续费金额</label><input id="nsc-calc-amount" type="number" step="0.01" class="nsc-input" value="${esc(c.amount)}"></div>
+                  <div class="nsc-field"><label>币种（32 种）</label><select id="nsc-calc-currency" class="nsc-select">${Object.keys(tt.CALC_CURRENCIES).map((k) => `<option ${c.currency === k ? "selected" : ""}>${k}</option>`).join("")}</select></div>
+                  <div class="nsc-field"><label>续费周期</label><select id="nsc-calc-cycle" class="nsc-select">${tt.OPTIONS.renewalCycle.map((k) => `<option ${c.cycle === k ? "selected" : ""}>${k}</option>`).join("")}</select></div>
+                  <div class="nsc-field"><label>到期日期</label><input id="nsc-calc-expiryDate" type="date" class="nsc-input" value="${esc(c.expiryDate)}"></div>
+                  <div class="nsc-field"><label>交易日期</label><input id="nsc-calc-tradeDate" type="date" class="nsc-input" value="${esc(c.tradeDate)}"></div>
+                  <div class="nsc-field" style="display:flex;align-items:flex-end"><button type="button" class="nsc-btn primary" style="width:100%" data-modal-action="calc-refresh">立即计算</button></div>
+                </div>
+                <div class="nsc-rv-banner">
+                  <div>
+                    <div class="nsc-rv-val">${res ? `${code} ${tt.fmtMoney(res.value)}${cny !== null && code !== "CNY" ? ` ≈ ¥${tt.fmtMoney(cny)}` : ""}` : "请输入到期日期后点击计算"}</div>
+                    <div style="font-size:11px;color:var(--fg-muted)">${res ? `剩余 ${res.daysLeft} 天 · ${res.cyclesLeft.toFixed(2)} 个周期` : esc(m.rateStatus || "")}</div>
+                  </div>
+                  <div style="display:flex;gap:6px">
+                    <button type="button" class="nsc-btn sm" data-modal-action="calc-copy">复制结果</button>
+                    <button type="button" class="nsc-btn primary sm" data-modal-action="calc-insert">插入正文</button>
+                  </div>
+                </div>
+                <div style="border-top:1px solid var(--border);padding-top:10px;margin-top:6px">
+                  <div style="font-size:12px;font-weight:600;margin-bottom:6px">快捷汇率换算（${esc(m.rateStatus || "")}）</div>
+                  <div class="nsc-tpl-grid cols-2">
+                    <input id="nsc-calc-fxAmount" type="number" step="0.01" class="nsc-input" value="${esc(c.fxAmount)}" placeholder="输入金额">
+                    <select id="nsc-calc-fxFrom" class="nsc-select">${Object.keys(tt.CALC_CURRENCIES).map((k) => `<option ${c.fxFrom === k ? "selected" : ""}>${k}</option>`).join("")}</select>
+                  </div>
+                  <div class="nsc-calc-rate-grid">${fxCards}</div>
+                </div>
+              </div>
+              <div class="nsc-modal-foot">
+                <button type="button" class="nsc-btn" data-modal-action="tpl-back">关闭</button>
+              </div>
+            </div>
+          </div>`;
+        return true;
+      }
+
+      if (m.type === "lucky-config") {
+        const c = m.cfg;
+        const ts = tt.luckyTimestampFromInput(c.timeInput);
+        const remainMs = ts - Date.now();
+        const remainText = remainMs > 0 ? `约 ${Math.floor(remainMs / 3600000)} 小时 ${Math.floor((remainMs % 3600000) / 60000)} 分后开奖` : "请选择未来时间";
+        const preview = tt.buildLuckyMarkdown(Object.assign({}, c, { time: ts || Date.now() + 86400000 }), tt.LUCKY_PLACEHOLDER);
+        this.modalHost.innerHTML = `
+          <div class="nsc-backdrop">
+            <div class="nsc-modal wide" style="max-width:600px">
+              <div class="nsc-modal-head">
+                <span>🎁 抽奖配置（官方开奖程序）</span>
+                <button type="button" class="nsc-btn ghost icon-only" data-modal-action="tpl-back">${I.close(15)}</button>
+              </div>
+              <div class="nsc-modal-body nsc-scroll" style="max-height:74vh">
+                <div class="nsc-tpl-grid cols-2">
+                  <div class="nsc-field"><label>区块标题（留空不写）</label><input id="nsc-lk-heading" class="nsc-input" value="${esc(c.heading)}"></div>
+                  <div class="nsc-field"><label>开奖时间（${remainText}）</label><input id="nsc-lk-time" type="datetime-local" class="nsc-input" value="${esc(c.timeInput)}"></div>
+                  <div class="nsc-field"><label>中奖人数</label><input id="nsc-lk-count" type="number" min="1" class="nsc-input" value="${esc(c.count)}"></div>
+                  <div class="nsc-field"><label>起始楼层</label><input id="nsc-lk-start" type="number" min="0" class="nsc-input" value="${esc(c.start)}"></div>
+                  <div class="nsc-field"><label>参与回复规则</label><select id="nsc-lk-reply" class="nsc-select">${tt.LUCKY_REPLY_OPTIONS.map(([v, l]) => `<option value="${v}" ${c.reply === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+                  <div class="nsc-field"><label>关键词 / 固定文案</label><input id="nsc-lk-replyText" class="nsc-input" value="${esc(c.replyText)}" placeholder="包含/固定回复时填写"></div>
+                  <div class="nsc-field"><label>插入位置</label><select id="nsc-lk-position" class="nsc-select"><option value="end" ${c.position === "end" ? "selected" : ""}>正文末尾</option><option value="start" ${c.position === "start" ? "selected" : ""}>正文开头</option></select></div>
+                  <div class="nsc-field" style="display:flex;align-items:flex-end"><button type="button" class="nsc-btn" style="width:100%" data-modal-action="lucky-refresh">刷新预览</button></div>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:14px;font-size:12px;margin:8px 0">
+                  <label style="display:flex;align-items:center;gap:5px"><input id="nsc-lk-dedupe" type="checkbox" ${c.dedupe ? "checked" : ""}> 楼层去重</label>
+                  <label style="display:flex;align-items:center;gap:5px"><input id="nsc-lk-like" type="checkbox" ${c.requireLike ? "checked" : ""}> 要求点赞</label>
+                  <label style="display:flex;align-items:center;gap:5px"><input id="nsc-lk-fallback" type="checkbox" ${c.fallback ? "checked" : ""}> 不满足顺延</label>
+                  <label style="display:flex;align-items:center;gap:5px"><input id="nsc-lk-sp" type="checkbox" ${c.show.participation ? "checked" : ""}> 展示参与方式</label>
+                  <label style="display:flex;align-items:center;gap:5px"><input id="nsc-lk-st" type="checkbox" ${c.show.time ? "checked" : ""}> 展示时间</label>
+                  <label style="display:flex;align-items:center;gap:5px"><input id="nsc-lk-sc" type="checkbox" ${c.show.count ? "checked" : ""}> 展示人数</label>
+                </div>
+                <div class="nsc-field"><label>将插入正文的 Markdown 预览（发布后自动替换 __POST_ID__）</label><pre class="nsc-textarea" style="min-height:110px;white-space:pre-wrap;font-size:12px">${esc(preview)}</pre></div>
+              </div>
+              <div class="nsc-modal-foot">
+                <button type="button" class="nsc-btn" data-modal-action="tpl-back">取消</button>
+                <button type="button" class="nsc-btn primary" data-modal-action="lucky-apply">插入抽奖模板</button>
+              </div>
+            </div>
+          </div>`;
+        return true;
+      }
+
+      if (m.type === "lucky-tracker") {
+        const tab = m.tab || "host";
+        const all = tt.getLuckyRecords();
+        const rows = all.filter((r) => (tab === "host" ? r.role === "host" : r.role !== "host"));
+        const now = Date.now();
+        const listHTML = rows.length
+          ? rows.map((r) => {
+              const due = r.time > 0 && now >= r.time;
+              const status = r.announced ? "已公布" : due ? (r.role === "host" ? "待公布" : "已开奖") : "未开奖";
+              const url = tt.buildLuckyLink(r, r.postId);
+              return `<div class="nsc-lucky-card ${due && !r.announced ? "is-due" : ""}">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                  <button type="button" class="nsc-list-author-btn" style="font-size:13px;font-weight:600;text-align:left" data-modal-action="lucky-open-post" data-post-id="${r.postId}">${esc(r.title || `抽奖帖 #${r.postId}`)}</button>
+                  <span class="nsc-replied-pill">${status}</span>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;color:var(--fg-muted)">
+                  <span>#${r.postId} · ${r.count} 名 · ${r.time ? new Date(r.time).toLocaleString("zh-CN") : "-"}</span>
+                  <div style="display:flex;gap:6px">
+                    <a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px">开奖页</a>
+                    ${due || r.announced ? `<button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px" data-modal-action="lucky-del" data-post-id="${r.postId}" data-role="${r.role}">删除</button>` : ""}
+                  </div>
+                </div>
+              </div>`;
+            }).join("")
+          : `<div class="nsc-empty" style="height:180px"><p style="margin:0">${tab === "host" ? "暂无我发起的抽奖记录" : "暂无参与的抽奖记录"}</p></div>`;
+        this.modalHost.innerHTML = `
+          <div class="nsc-backdrop">
+            <div class="nsc-modal" style="max-width:560px">
+              <div class="nsc-modal-head">
+                <span>🎁 抽奖跟踪</span>
+                <button type="button" class="nsc-btn ghost icon-only" data-modal-action="close">${I.close(15)}</button>
+              </div>
+              <div class="nsc-center-tabs">
+                <button type="button" class="nsc-center-tab ${tab === "host" ? "active" : ""}" data-modal-action="lucky-tab" data-tab="host">我发起的抽奖</button>
+                <button type="button" class="nsc-center-tab ${tab === "participant" ? "active" : ""}" data-modal-action="lucky-tab" data-tab="participant">我参与的抽奖</button>
+              </div>
+              <div class="nsc-modal-body nsc-scroll" style="max-height:60vh">${listHTML}</div>
+            </div>
+          </div>`;
+        return true;
+      }
+
+      if (m.type === "lucky-announce") {
+        this.modalHost.innerHTML = `
+          <div class="nsc-backdrop">
+            <div class="nsc-modal" style="max-width:540px">
+              <div class="nsc-modal-head">
+                <span>🎁 公布中奖名单 · #${m.post.id}</span>
+                <button type="button" class="nsc-btn ghost icon-only" data-modal-action="close">${I.close(15)}</button>
+              </div>
+              <div class="nsc-modal-body">
+                <div class="nsc-field-hint" style="margin:0 0 8px">
+                  请先打开 <a href="${esc(m.luckyUrl)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:underline">NodeSeek 官方开奖页</a> 查看并核对中奖人，粘贴到下方（每行一位，如 <code>张三 #12</code> 或 <code>@张三</code>）。
+                </div>
+                <textarea id="nsc-lucky-winners" class="nsc-textarea" style="min-height:140px" placeholder="例如：\n张三 #12\n李四 #25"></textarea>
+              </div>
+              <div class="nsc-modal-foot">
+                <button type="button" class="nsc-btn" data-modal-action="close">取消</button>
+                <button type="button" class="nsc-btn primary" data-modal-action="lucky-submit-announce">改标题并追加名单</button>
+              </div>
+            </div>
+          </div>`;
+        return true;
+      }
+
+      return false;
     }
   }
 
