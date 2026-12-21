@@ -257,6 +257,196 @@
     return raw.length > maxLen ? raw.slice(0, maxLen) + "…" : raw;
   }
 
+  // ===== 7. Anti-AFF Link Cleaner =====
+  const AFF_COUNT_KEY = "nsc_aff_cleaned_total_v1";
+  const AFF_PARAMS = new Set([
+    "aff", "affid", "aff_id", "affcode", "aff_code", "affkey", "aff_key",
+    "aff_pid", "aff_uid", "affiliate", "affiliate_id",
+    "ref", "refid", "ref_id", "refcode", "ref_code", "referrer", "referral", "referral_code",
+    "invite", "inviter", "invite_code", "invited_by",
+    "promoter", "partner_id", "via", "fpr",
+    "a_aid", "a_bid", "a_cid",
+    "clickid", "click_id", "irclickid", "sub_aff_id", "cps", "cpa",
+    "gclid", "fbclid", "msclkid",
+    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id"
+  ]);
+  const HOST_AFF_PARAMS = [
+    { match: (h) => /(?:^|\.)amazon\./i.test(h), params: ["tag", "linkcode", "camp", "creative"] },
+    { match: (h) => /(?:^|\.)(?:aliyun|alibabacloud)\.com$/i.test(h), params: ["usercode", "spm", "scm", "p_trace"] },
+    { match: (h) => /(?:^|\.)cloud\.tencent\.com$/i.test(h), params: ["cps_key", "fromsource", "from"] },
+    { match: (h) => /(?:^|\.)vultr\.com$/i.test(h), params: ["ref", "refcode"] },
+    { match: (h) => /(?:^|\.)digitalocean\.com$/i.test(h), params: ["refcode"] }
+  ];
+  const PURE_REF_SHORTLINKS = [
+    {
+      match: (h, p) => h === "m.do.co" && /^\/c\/[a-z0-9_-]+/i.test(p),
+      target: "https://www.digitalocean.com/",
+      reason: "DigitalOcean 推广短链"
+    },
+    {
+      match: (h, p) => h === "refer.hetzner.cloud" && /^\/[a-z0-9_-]+/i.test(p),
+      target: "https://www.hetzner.com/cloud",
+      reason: "Hetzner 推广短链"
+    }
+  ];
+
+  function parseWhitelistHosts(raw) {
+    return String(raw || "")
+      .split(/[,，\n\s]+/)
+      .map((s) => s.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, ""))
+      .filter(Boolean);
+  }
+
+  function isWhitelistedHost(host, whitelistHosts) {
+    const h = String(host || "").toLowerCase();
+    return whitelistHosts.some((w) => h === w || h.endsWith("." + w));
+  }
+
+  function cleanAffURL(rawUrl, whitelistRaw = "", _depth = 0) {
+    const original = String(rawUrl || "").trim();
+    if (!original || _depth > 2) return { url: original, changed: false, reasons: [], original };
+    let parsed;
+    try {
+      parsed = new URL(original, ns.BASE_URL || "https://www.nodeseek.com");
+    } catch (_) {
+      return { url: original, changed: false, reasons: [], original };
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return { url: original, changed: false, reasons: [], original };
+    }
+    let host = parsed.hostname.toLowerCase();
+    // Unwrap NodeSeek /jump?to=... first so nested AFF links get cleaned
+    if ((host === "www.nodeseek.com" || host === "nodeseek.com") && parsed.pathname === "/jump") {
+      const to = parsed.searchParams.get("to");
+      if (to) {
+        const inner = cleanAffURL(to, whitelistRaw, _depth + 1);
+        return {
+          url: inner.url,
+          changed: inner.changed,
+          reasons: inner.reasons,
+          original: inner.original,
+          isPureRefShortlink: Boolean(inner.isPureRefShortlink)
+        };
+      }
+      return { url: original, changed: false, reasons: [], original };
+    }
+    if (host === "www.nodeseek.com" || host === "nodeseek.com") {
+      return { url: original, changed: false, reasons: [], original };
+    }
+
+    const whitelistHosts = Array.isArray(whitelistRaw) ? whitelistRaw : parseWhitelistHosts(whitelistRaw);
+    if (whitelistHosts.length && isWhitelistedHost(host, whitelistHosts)) {
+      return { url: original, changed: false, reasons: [], original };
+    }
+
+    const reasons = [];
+    let changed = false;
+
+    // 1. Dedicated referral shortlink domains
+    for (const rule of PURE_REF_SHORTLINKS) {
+      if (rule.match(host, parsed.pathname)) {
+        return { url: rule.target, changed: true, reasons: [rule.reason], original, isPureRefShortlink: true };
+      }
+    }
+
+    // 2. Classic WHMCS /aff.php rewrite (preserves product pid/gid/rp without affiliate cookie)
+    if (/\/aff\.php$/i.test(parsed.pathname)) {
+      const pid = parsed.searchParams.get("pid");
+      const gid = parsed.searchParams.get("gid");
+      const rp = parsed.searchParams.get("rp");
+      const redir = parsed.searchParams.get("to") || parsed.searchParams.get("url") || parsed.searchParams.get("redirect");
+      if (redir && /^https?:\/\//i.test(redir)) {
+        const inner = cleanAffURL(redir, whitelistHosts, _depth + 1);
+        return { url: inner.url, changed: true, reasons: ["aff.php 跳转"].concat(inner.reasons), original };
+      }
+      if (rp && rp.startsWith("/")) {
+        const inner = cleanAffURL(`${parsed.origin}${rp}`, whitelistHosts, _depth + 1);
+        return { url: inner.url, changed: true, reasons: ["aff.php -> 直达商品"].concat(inner.reasons), original };
+      }
+      if (pid && /^\d+$/.test(pid)) {
+        return { url: `${parsed.origin}/cart.php?a=add&pid=${pid}`, changed: true, reasons: ["aff.php -> 直达商品"], original };
+      }
+      if (gid && /^\d+$/.test(gid)) {
+        return { url: `${parsed.origin}/cart.php?gid=${gid}`, changed: true, reasons: ["aff.php -> 直达分组"], original };
+      }
+      return { url: `${parsed.origin}/`, changed: true, reasons: ["aff.php -> 官网首页"], original };
+    }
+
+    // 3. Path-based referral segment stripping (e.g. /aff/123, /ref/abc, /invite/xyz, /referral/foo)
+    const pathRefRe = /\/(aff|ref|invite|referral|promoter)\/[A-Za-z0-9_-]{3,40}\/?$/i;
+    if (pathRefRe.test(parsed.pathname)) {
+      const m = parsed.pathname.match(pathRefRe);
+      const nextPath = parsed.pathname.replace(pathRefRe, "/") || "/";
+      parsed.pathname = nextPath;
+      reasons.push(`/${m[1]}/...`);
+      changed = true;
+    }
+
+    // 4. Query parameter stripping (general + host-specific)
+    const extraParams = new Set();
+    for (const hr of HOST_AFF_PARAMS) {
+      if (hr.match(host)) hr.params.forEach((p) => extraParams.add(p.toLowerCase()));
+    }
+    const delKeys = [];
+    for (const [k] of parsed.searchParams.entries()) {
+      const lk = k.toLowerCase();
+      if (AFF_PARAMS.has(lk) || extraParams.has(lk)) {
+        delKeys.push(k);
+      }
+    }
+    if (delKeys.length) {
+      const unique = Array.from(new Set(delKeys));
+      for (const k of unique) {
+        parsed.searchParams.delete(k);
+        reasons.push(k);
+      }
+      changed = true;
+    }
+
+    // 5. Hash query fragment stripping (e.g. #/?ref=abc or #aff=123)
+    if (parsed.hash && /[?&#](?:aff|ref|refcode|invite|utm_|clickid)/i.test(parsed.hash)) {
+      const qIdx = parsed.hash.indexOf("?");
+      if (qIdx >= 0) {
+        const prefix = parsed.hash.slice(0, qIdx + 1);
+        const hp = new URLSearchParams(parsed.hash.slice(qIdx + 1));
+        const hDel = [];
+        for (const [k] of hp.entries()) {
+          const lk = k.toLowerCase();
+          if (AFF_PARAMS.has(lk) || extraParams.has(lk)) hDel.push(k);
+        }
+        if (hDel.length) {
+          for (const k of new Set(hDel)) {
+            hp.delete(k);
+            reasons.push(`#${k}`);
+          }
+          const rest = hp.toString();
+          parsed.hash = rest ? `${prefix}${rest}` : prefix.slice(0, -1);
+          changed = true;
+        }
+      }
+    }
+
+    return {
+      url: changed ? parsed.href : original,
+      changed,
+      reasons: Array.from(new Set(reasons)).slice(0, 6),
+      original
+    };
+  }
+
+  function getAffCleanedTotal() {
+    const v = Number(readLS(AFF_COUNT_KEY, 0) || 0);
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  }
+
+  function addAffCleanedCount(delta = 1) {
+    const n = Math.max(0, Math.floor(Number(delta) || 0));
+    if (!n) return getAffCleanedTotal();
+    const next = getAffCleanedTotal() + n;
+    writeLS(AFF_COUNT_KEY, next);
+    return next;
+  }
+
   ns.extras = {
     RECENTLY_CLOSED_KEY,
     RECENTLY_CLOSED_MAX,
@@ -271,6 +461,9 @@
     classifyTradeBadge,
     isLuckyPostTitle,
     computeHotRank,
-    htmlToPlainText
+    htmlToPlainText,
+    cleanAffURL,
+    getAffCleanedTotal,
+    addAffCleanedCount
   };
 })();

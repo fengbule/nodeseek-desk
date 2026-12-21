@@ -2138,6 +2138,52 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
   gap: 8px;
   flex-wrap: wrap;
 }
+/* Anti-AFF subtle pill (v2.8.0) */
+.nsc-aff-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(16, 163, 127, 0.28);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  vertical-align: middle;
+  cursor: help;
+  user-select: none;
+}
+.nsc-aff-summary-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(16, 163, 127, 0.26);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.nsc-aff-summary-pill:hover { border-color: var(--accent); }
+.nsc-aff-quick-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  margin-top: 10px;
+}
 @media (max-width: 520px) {
   .nsc-lucky-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

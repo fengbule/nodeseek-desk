@@ -1,6 +1,6 @@
 # NodeSeek Desk
 
-[![Version](https://img.shields.io/badge/version-2.7.0-10a37f?style=flat-square)](https://github.com/fengbule/nodeseek-desk)
+[![Version](https://img.shields.io/badge/version-2.8.0-10a37f?style=flat-square)](https://github.com/fengbule/nodeseek-desk)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 [![Greasy Fork](https://img.shields.io/badge/Greasy%20Fork-安装脚本-670000?style=flat-square)](https://greasyfork.org/zh-CN/scripts/612031-nodeseek-desk)
 
@@ -62,7 +62,7 @@
 
 ### 自动化与管理
 - **每日自动签到**：支持 **「固定 +5」/「随机」** 双模式切换与签到日志记录。
-- **过滤与备份**：关键词屏蔽（折叠/隐藏）、关键词高亮、用户拉黑、特别关注备注、RSS 关键词蹲鸡桌面通知、配置 JSON 导入/导出备份。
+- **过滤与备份**：关键词屏蔽（折叠/隐藏）、关键词高亮、用户拉黑、特别关注备注、**去 AFF 推广链接净化**（默认关闭，开启后自动改写 `aff / ref / aff.php / refcode / utm / clickid / m.do.co / refer.hetzner.cloud` 等并支持域名白名单、累计净化计数）、RSS 关键词蹲鸡桌面通知、配置 JSON 导入/导出备份。
 
 ---
 

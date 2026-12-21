@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         NodeSeek Desk
 // @namespace    https://github.com/fengbule/nodeseek-desk
-// @version      2.7.0
-// @description  NodeSeek Desk — 极简三栏工作台：NS 热榜与交易抽奖速览、多页筛选排序、资料浮窗一键私信、多图缩放灯箱、板块自定义排序、信任分评估、签名档开关、最近关闭恢复、出/收鸡模板、价值计算器、抽奖统计与跟踪、交易状态、投票卡片、NodeImage 自动传图与自动签到。
+// @version      2.8.0
+// @description  NodeSeek Desk — 极简三栏工作台：去 AFF 推广链接净化、NS 热榜与交易抽奖速览、多页筛选排序、搜索个人/UID、应用内直发私信与完整对话、多图缩放灯箱、板块自定义排序、信任参考分、签名档开关、最近关闭恢复、出/收鸡模板、悬浮价值计算器、抽奖统计与跟踪、交易状态、投票卡片、NodeImage 自动传图与自动签到。
 // @author       fengbule
 // @license      MIT
 // @homepageURL  https://github.com/fengbule/nodeseek-desk
@@ -467,7 +467,7 @@
   const ns = (__nsc_scope = __nsc_scope || {});
 
   ns.BASE_URL = "https://www.nodeseek.com";
-  ns.APP_VERSION = "2.7.0";
+  ns.APP_VERSION = "2.8.0";
   ns.RSS_URL = "https://rss.nodeseek.com/";
   ns.NODEIMAGE_UPLOAD_URL = "https://api.nodeimage.com/api/upload";
   ns.NODEIMAGE_APIKEY_URL = "https://api.nodeimage.com/api/user/api-key";
@@ -572,6 +572,8 @@
     enableTradeStatus: true,
     enableRepliedBadge: true,
     hideSignatures: false,
+    cleanAff: false,
+    affWhitelist: "",
     categoryOrder: [],
     hiddenCategories: []
   };
@@ -4326,6 +4328,196 @@
     return raw.length > maxLen ? raw.slice(0, maxLen) + "…" : raw;
   }
 
+  // ===== 7. Anti-AFF Link Cleaner =====
+  const AFF_COUNT_KEY = "nsc_aff_cleaned_total_v1";
+  const AFF_PARAMS = new Set([
+    "aff", "affid", "aff_id", "affcode", "aff_code", "affkey", "aff_key",
+    "aff_pid", "aff_uid", "affiliate", "affiliate_id",
+    "ref", "refid", "ref_id", "refcode", "ref_code", "referrer", "referral", "referral_code",
+    "invite", "inviter", "invite_code", "invited_by",
+    "promoter", "partner_id", "via", "fpr",
+    "a_aid", "a_bid", "a_cid",
+    "clickid", "click_id", "irclickid", "sub_aff_id", "cps", "cpa",
+    "gclid", "fbclid", "msclkid",
+    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id"
+  ]);
+  const HOST_AFF_PARAMS = [
+    { match: (h) => /(?:^|\.)amazon\./i.test(h), params: ["tag", "linkcode", "camp", "creative"] },
+    { match: (h) => /(?:^|\.)(?:aliyun|alibabacloud)\.com$/i.test(h), params: ["usercode", "spm", "scm", "p_trace"] },
+    { match: (h) => /(?:^|\.)cloud\.tencent\.com$/i.test(h), params: ["cps_key", "fromsource", "from"] },
+    { match: (h) => /(?:^|\.)vultr\.com$/i.test(h), params: ["ref", "refcode"] },
+    { match: (h) => /(?:^|\.)digitalocean\.com$/i.test(h), params: ["refcode"] }
+  ];
+  const PURE_REF_SHORTLINKS = [
+    {
+      match: (h, p) => h === "m.do.co" && /^\/c\/[a-z0-9_-]+/i.test(p),
+      target: "https://www.digitalocean.com/",
+      reason: "DigitalOcean 推广短链"
+    },
+    {
+      match: (h, p) => h === "refer.hetzner.cloud" && /^\/[a-z0-9_-]+/i.test(p),
+      target: "https://www.hetzner.com/cloud",
+      reason: "Hetzner 推广短链"
+    }
+  ];
+
+  function parseWhitelistHosts(raw) {
+    return String(raw || "")
+      .split(/[,，\n\s]+/)
+      .map((s) => s.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, ""))
+      .filter(Boolean);
+  }
+
+  function isWhitelistedHost(host, whitelistHosts) {
+    const h = String(host || "").toLowerCase();
+    return whitelistHosts.some((w) => h === w || h.endsWith("." + w));
+  }
+
+  function cleanAffURL(rawUrl, whitelistRaw = "", _depth = 0) {
+    const original = String(rawUrl || "").trim();
+    if (!original || _depth > 2) return { url: original, changed: false, reasons: [], original };
+    let parsed;
+    try {
+      parsed = new URL(original, ns.BASE_URL || "https://www.nodeseek.com");
+    } catch (_) {
+      return { url: original, changed: false, reasons: [], original };
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return { url: original, changed: false, reasons: [], original };
+    }
+    let host = parsed.hostname.toLowerCase();
+    // Unwrap NodeSeek /jump?to=... first so nested AFF links get cleaned
+    if ((host === "www.nodeseek.com" || host === "nodeseek.com") && parsed.pathname === "/jump") {
+      const to = parsed.searchParams.get("to");
+      if (to) {
+        const inner = cleanAffURL(to, whitelistRaw, _depth + 1);
+        return {
+          url: inner.url,
+          changed: inner.changed,
+          reasons: inner.reasons,
+          original: inner.original,
+          isPureRefShortlink: Boolean(inner.isPureRefShortlink)
+        };
+      }
+      return { url: original, changed: false, reasons: [], original };
+    }
+    if (host === "www.nodeseek.com" || host === "nodeseek.com") {
+      return { url: original, changed: false, reasons: [], original };
+    }
+
+    const whitelistHosts = Array.isArray(whitelistRaw) ? whitelistRaw : parseWhitelistHosts(whitelistRaw);
+    if (whitelistHosts.length && isWhitelistedHost(host, whitelistHosts)) {
+      return { url: original, changed: false, reasons: [], original };
+    }
+
+    const reasons = [];
+    let changed = false;
+
+    // 1. Dedicated referral shortlink domains
+    for (const rule of PURE_REF_SHORTLINKS) {
+      if (rule.match(host, parsed.pathname)) {
+        return { url: rule.target, changed: true, reasons: [rule.reason], original, isPureRefShortlink: true };
+      }
+    }
+
+    // 2. Classic WHMCS /aff.php rewrite (preserves product pid/gid/rp without affiliate cookie)
+    if (/\/aff\.php$/i.test(parsed.pathname)) {
+      const pid = parsed.searchParams.get("pid");
+      const gid = parsed.searchParams.get("gid");
+      const rp = parsed.searchParams.get("rp");
+      const redir = parsed.searchParams.get("to") || parsed.searchParams.get("url") || parsed.searchParams.get("redirect");
+      if (redir && /^https?:\/\//i.test(redir)) {
+        const inner = cleanAffURL(redir, whitelistHosts, _depth + 1);
+        return { url: inner.url, changed: true, reasons: ["aff.php 跳转"].concat(inner.reasons), original };
+      }
+      if (rp && rp.startsWith("/")) {
+        const inner = cleanAffURL(`${parsed.origin}${rp}`, whitelistHosts, _depth + 1);
+        return { url: inner.url, changed: true, reasons: ["aff.php -> 直达商品"].concat(inner.reasons), original };
+      }
+      if (pid && /^\d+$/.test(pid)) {
+        return { url: `${parsed.origin}/cart.php?a=add&pid=${pid}`, changed: true, reasons: ["aff.php -> 直达商品"], original };
+      }
+      if (gid && /^\d+$/.test(gid)) {
+        return { url: `${parsed.origin}/cart.php?gid=${gid}`, changed: true, reasons: ["aff.php -> 直达分组"], original };
+      }
+      return { url: `${parsed.origin}/`, changed: true, reasons: ["aff.php -> 官网首页"], original };
+    }
+
+    // 3. Path-based referral segment stripping (e.g. /aff/123, /ref/abc, /invite/xyz, /referral/foo)
+    const pathRefRe = /\/(aff|ref|invite|referral|promoter)\/[A-Za-z0-9_-]{3,40}\/?$/i;
+    if (pathRefRe.test(parsed.pathname)) {
+      const m = parsed.pathname.match(pathRefRe);
+      const nextPath = parsed.pathname.replace(pathRefRe, "/") || "/";
+      parsed.pathname = nextPath;
+      reasons.push(`/${m[1]}/...`);
+      changed = true;
+    }
+
+    // 4. Query parameter stripping (general + host-specific)
+    const extraParams = new Set();
+    for (const hr of HOST_AFF_PARAMS) {
+      if (hr.match(host)) hr.params.forEach((p) => extraParams.add(p.toLowerCase()));
+    }
+    const delKeys = [];
+    for (const [k] of parsed.searchParams.entries()) {
+      const lk = k.toLowerCase();
+      if (AFF_PARAMS.has(lk) || extraParams.has(lk)) {
+        delKeys.push(k);
+      }
+    }
+    if (delKeys.length) {
+      const unique = Array.from(new Set(delKeys));
+      for (const k of unique) {
+        parsed.searchParams.delete(k);
+        reasons.push(k);
+      }
+      changed = true;
+    }
+
+    // 5. Hash query fragment stripping (e.g. #/?ref=abc or #aff=123)
+    if (parsed.hash && /[?&#](?:aff|ref|refcode|invite|utm_|clickid)/i.test(parsed.hash)) {
+      const qIdx = parsed.hash.indexOf("?");
+      if (qIdx >= 0) {
+        const prefix = parsed.hash.slice(0, qIdx + 1);
+        const hp = new URLSearchParams(parsed.hash.slice(qIdx + 1));
+        const hDel = [];
+        for (const [k] of hp.entries()) {
+          const lk = k.toLowerCase();
+          if (AFF_PARAMS.has(lk) || extraParams.has(lk)) hDel.push(k);
+        }
+        if (hDel.length) {
+          for (const k of new Set(hDel)) {
+            hp.delete(k);
+            reasons.push(`#${k}`);
+          }
+          const rest = hp.toString();
+          parsed.hash = rest ? `${prefix}${rest}` : prefix.slice(0, -1);
+          changed = true;
+        }
+      }
+    }
+
+    return {
+      url: changed ? parsed.href : original,
+      changed,
+      reasons: Array.from(new Set(reasons)).slice(0, 6),
+      original
+    };
+  }
+
+  function getAffCleanedTotal() {
+    const v = Number(readLS(AFF_COUNT_KEY, 0) || 0);
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  }
+
+  function addAffCleanedCount(delta = 1) {
+    const n = Math.max(0, Math.floor(Number(delta) || 0));
+    if (!n) return getAffCleanedTotal();
+    const next = getAffCleanedTotal() + n;
+    writeLS(AFF_COUNT_KEY, next);
+    return next;
+  }
+
   ns.extras = {
     RECENTLY_CLOSED_KEY,
     RECENTLY_CLOSED_MAX,
@@ -4340,7 +4532,10 @@
     classifyTradeBadge,
     isLuckyPostTitle,
     computeHotRank,
-    htmlToPlainText
+    htmlToPlainText,
+    cleanAffURL,
+    getAffCleanedTotal,
+    addAffCleanedCount
   };
 })();
 
@@ -6485,6 +6680,52 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
+}
+/* Anti-AFF subtle pill (v2.8.0) */
+.nsc-aff-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(16, 163, 127, 0.28);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1;
+  vertical-align: middle;
+  cursor: help;
+  user-select: none;
+}
+.nsc-aff-summary-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(16, 163, 127, 0.26);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.nsc-aff-summary-pill:hover { border-color: var(--accent); }
+.nsc-aff-quick-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  margin-top: 10px;
 }
 @media (max-width: 520px) {
   .nsc-lucky-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -8990,7 +9231,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       const link = e.target.closest(".nsc-prose a");
       if (link) {
         const href = link.getAttribute("href") || "";
-        // Fallback unwrap for any /jump?to=... external redirect link
+        // Fallback unwrap for any /jump?to=... external redirect link (plus anti-AFF cleaning)
         if (/^(?:https?:\/\/www\.nodeseek\.com)?\/jump\?/i.test(href)) {
           try {
             const parsed = new URL(href, ns.BASE_URL);
@@ -8999,11 +9240,33 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
               const inner = new URL(to);
               if (inner.protocol === "http:" || inner.protocol === "https:") {
                 e.preventDefault();
-                window.open(inner.href, "_blank", "noopener,noreferrer");
+                let finalUrl = inner.href;
+                if (this.prefs.cleanAff && ns.extras && ns.extras.cleanAffURL) {
+                  const res = ns.extras.cleanAffURL(finalUrl, this.prefs.affWhitelist || "");
+                  if (res.changed) {
+                    finalUrl = res.url;
+                    ns.extras.addAffCleanedCount(1);
+                    this.toast(`已净化 AFF（${res.reasons.join(", ")}）`, "info");
+                  }
+                }
+                window.open(finalUrl, "_blank", "noopener,noreferrer");
                 return;
               }
             }
           } catch (_) {}
+        }
+        // Click-time anti-AFF safety net for any external link
+        if (this.prefs.cleanAff && ns.extras && ns.extras.cleanAffURL && /^https?:\/\//i.test(href) && !/^https?:\/\/(?:www\.)?nodeseek\.com\b/i.test(href) && !link.dataset.nscAffCleaned) {
+          const res = ns.extras.cleanAffURL(href, this.prefs.affWhitelist || "");
+          if (res.changed) {
+            e.preventDefault();
+            link.setAttribute("href", res.url);
+            link.dataset.nscAffCleaned = "1";
+            ns.extras.addAffCleanedCount(1);
+            this.toast(`已净化 AFF（${res.reasons.join(", ")}）`, "info");
+            window.open(res.url, "_blank", "noopener,noreferrer");
+            return;
+          }
         }
         const pm = href.match(/^(?:https?:\/\/www\.nodeseek\.com)?\/post-(\d+)(?:-(\d+))?(?:#(\d+))?/i);
         if (pm) {
@@ -9989,6 +10252,16 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         return;
       }
 
+      if (act === "center-toggle-aff") {
+        ns.savePrefs({ cleanAff: !this.prefs.cleanAff }).then((p) => {
+          this.prefs = p;
+          this.toast(p.cleanAff ? "已开启去 AFF 推广链接净化" : "已关闭去 AFF", "info");
+          this.renderModal();
+          if (this.state.rightMode === "post" && this.state.post) this.renderDetail(true);
+        });
+        return;
+      }
+
       if (act === "center-save-kw") {
         const muteKeywords = (this.modalHost.querySelector("#nsc-c-mute").value || "").trim();
         const muteMode = this.modalHost.querySelector("#nsc-c-mutemode").value;
@@ -10229,10 +10502,14 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         const enableRepliedBadge = this.modalHost.querySelector("#nsc-set-replied").checked;
         const hideSigEl = this.modalHost.querySelector("#nsc-set-hidesig");
         const hideSignatures = hideSigEl ? hideSigEl.checked : Boolean(this.prefs.hideSignatures);
+        const cleanAffEl = this.modalHost.querySelector("#nsc-set-cleanaff");
+        const cleanAff = cleanAffEl ? cleanAffEl.checked : Boolean(this.prefs.cleanAff);
+        const affWlEl = this.modalHost.querySelector("#nsc-set-affwl");
+        const affWhitelist = affWlEl ? affWlEl.value.trim() : String(this.prefs.affWhitelist || "");
         const catDraft = this.state.modal && this.state.modal._catDraft;
         const categoryOrder = catDraft ? catDraft.categoryOrder : (this.prefs.categoryOrder || []);
         const hiddenCategories = catDraft ? catDraft.hiddenCategories : (this.prefs.hiddenCategories || []);
-        ns.savePrefs({ theme, palette, fontSize, sourceMode, autoLoad, openInNewTab, autoCheckin, autoCheckinMode, nodeImageKey, watchEnabled, watchKeywords, enableTradeTemplates, enableCalculator, enableLuckyTools, enableAdminCall, enableTradeStatus, enableRepliedBadge, hideSignatures, categoryOrder, hiddenCategories }).then((p) => {
+        ns.savePrefs({ theme, palette, fontSize, sourceMode, autoLoad, openInNewTab, autoCheckin, autoCheckinMode, nodeImageKey, watchEnabled, watchKeywords, enableTradeTemplates, enableCalculator, enableLuckyTools, enableAdminCall, enableTradeStatus, enableRepliedBadge, hideSignatures, cleanAff, affWhitelist, categoryOrder, hiddenCategories }).then((p) => {
           this.prefs = p;
           this.syncTheme(p.theme);
           this.rootEl.dataset.density = p.fontSize || "normal";
@@ -10244,12 +10521,52 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
           this.renderSidebar();
           this.toast("设置已保存", "success");
           this.loadList(false);
+          if (this.state.rightMode === "post" && this.state.post) this.renderDetail(true);
         });
       }
     }
 
+    applyAffCleanDOM(container) {
+      if (!container || !this.prefs.cleanAff || !ns.extras || !ns.extras.cleanAffURL) return 0;
+      const wl = this.prefs.affWhitelist || "";
+      let count = 0;
+      container.querySelectorAll('.nsc-prose a[href^="http"]').forEach((a) => {
+        if (a.dataset.nscAffCleaned === "1") return;
+        const rawHref = a.getAttribute("href") || "";
+        const res = ns.extras.cleanAffURL(rawHref, wl);
+        if (!res || !res.changed) return;
+        a.dataset.nscAffCleaned = "1";
+        a.dataset.nscAffOrig = res.original;
+        a.setAttribute("href", res.url);
+        a.setAttribute("rel", "noopener noreferrer nofollow");
+        const reasonStr = (res.reasons || []).join(", ");
+        a.title = `已去 AFF（${reasonStr}）\n直链：${res.url}`;
+        const pill = document.createElement("span");
+        pill.className = "nsc-aff-pill";
+        pill.textContent = "已去AFF";
+        pill.title = `原链接含推广参数（${reasonStr}），已自动改写为：\n${res.url}`;
+        a.after(pill);
+        count += 1;
+      });
+      if (count > 0) {
+        ns.extras.addAffCleanedCount(count);
+        const byline = container.querySelector(".nsc-post-byline");
+        if (byline && !byline.querySelector(".nsc-aff-summary-pill")) {
+          const sum = document.createElement("button");
+          sum.type = "button";
+          sum.className = "nsc-aff-summary-pill";
+          sum.dataset.action = "open-settings";
+          sum.title = "本帖已自动净化 AFF 推广链接，点击可调整去 AFF 开关或白名单";
+          sum.textContent = `🛡 已净化 ${count} 处 AFF`;
+          byline.appendChild(sum);
+        }
+      }
+      return count;
+    }
+
     enhanceProse(container) {
       if (!container) return;
+      this.applyAffCleanDOM(container);
       container.querySelectorAll("blockquote").forEach((bq) => {
         if (bq.dataset.nscCalloutDone) return;
         bq.dataset.nscCalloutDone = "1";
@@ -12225,6 +12542,13 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
             <div style="display:flex;justify-content:flex-end">
               <button type="button" class="nsc-btn primary" data-modal-action="center-save-kw">保存关键词规则</button>
             </div>
+            <div class="nsc-aff-quick-card">
+              <div>
+                <div style="font-size:12.5px;font-weight:600">🛡 去 AFF 推广链接净化</div>
+                <div class="nsc-field-hint" style="margin:2px 0 0">自动改写 aff / ref / aff.php / refcode / utm / clickid / m.do.co 等推广链接${ns.extras ? ` · 累计已净化 ${ns.extras.getAffCleanedTotal()} 处` : ""}</div>
+              </div>
+              <button type="button" class="nsc-btn sm ${this.prefs.cleanAff ? "primary" : ""}" data-modal-action="center-toggle-aff">${this.prefs.cleanAff ? "已开启" : "点击开启"}</button>
+            </div>
           `;
         } else if (tab === "blacklist") {
           const list = Array.isArray(this.prefs.blacklist) ? this.prefs.blacklist : [];
@@ -12586,6 +12910,11 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
                   <div class="nsc-switch-row"><div><div style="font-size:12.5px;font-weight:500">交易状态一键切换（已出 / 已收）</div></div><input id="nsc-set-tradestatus" type="checkbox" ${this.prefs.enableTradeStatus !== false ? "checked" : ""}></div>
                   <div class="nsc-switch-row"><div><div style="font-size:12.5px;font-weight:500">我的回复标记 & 楼层直达</div></div><input id="nsc-set-replied" type="checkbox" ${this.prefs.enableRepliedBadge !== false ? "checked" : ""}></div>
                   <div class="nsc-switch-row"><div><div style="font-size:12.5px;font-weight:500">隐藏用户签名档</div><div class="nsc-field-hint" style="margin:2px 0 0">纯 CSS 即时切换，阅读更清爽</div></div><input id="nsc-set-hidesig" type="checkbox" ${this.prefs.hideSignatures ? "checked" : ""}></div>
+                  <div class="nsc-switch-row"><div><div style="font-size:12.5px;font-weight:500">🛡 去 AFF 推广链接净化${ns.extras && ns.extras.getAffCleanedTotal() > 0 ? ` <span class="nsc-mono" style="color:var(--accent);font-size:11px">(${ns.extras.getAffCleanedTotal()})</span>` : ""}</div><div class="nsc-field-hint" style="margin:2px 0 0">改写常见 aff / ref / aff.php / refcode / utm / clickid / 推广短链，并附加已去AFF小标签</div></div><input id="nsc-set-cleanaff" type="checkbox" ${this.prefs.cleanAff ? "checked" : ""}></div>
+                  <div class="nsc-field" style="margin:6px 0 2px">
+                    <label style="font-size:11.5px;color:var(--fg-muted)">去 AFF 白名单域名（逗号分隔，留空表示全部净化）</label>
+                    <input id="nsc-set-affwl" class="nsc-input" style="height:30px;font-size:12px" value="${esc(this.prefs.affWhitelist || "")}" placeholder="例如：example.com, friend.site">
+                  </div>
                 </div>
                 <div style="border-top:1px solid var(--border);padding-top:10px;margin-top:4px">
                   <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
