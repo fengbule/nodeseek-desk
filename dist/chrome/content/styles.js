@@ -2234,6 +2234,54 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
   border-radius: 999px;
   white-space: nowrap;
 }
+/* v2.10.0 New-post vs New-reply quick toggle & account settings grid */
+.nsc-time-sort-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  flex-shrink: 0;
+}
+.nsc-time-sort-btn {
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  line-height: 1;
+  white-space: nowrap;
+}
+.nsc-time-sort-btn:hover { color: var(--fg); }
+.nsc-time-sort-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.nsc-acct-link-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.nsc-acct-link-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--fg);
+  text-decoration: none;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.nsc-acct-link-card:hover { border-color: var(--accent); background: var(--bg-hover); }
+.nsc-acct-link-card strong { font-size: 13px; }
+.nsc-acct-link-card span { font-size: 11.5px; color: var(--fg-muted); }
+@media (max-width: 520px) {
+  .nsc-acct-link-grid { grid-template-columns: 1fr; }
+}
 @media (max-width: 520px) {
   .nsc-lucky-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

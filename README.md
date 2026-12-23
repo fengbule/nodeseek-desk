@@ -1,6 +1,6 @@
 # NodeSeek Desk
 
-[![Version](https://img.shields.io/badge/version-2.9.0-10a37f?style=flat-square)](https://github.com/fengbule/nodeseek-desk)
+[![Version](https://img.shields.io/badge/version-2.10.0-10a37f?style=flat-square)](https://github.com/fengbule/nodeseek-desk)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 [![Greasy Fork](https://img.shields.io/badge/Greasy%20Fork-安装脚本-670000?style=flat-square)](https://greasyfork.org/zh-CN/scripts/612031-nodeseek-desk)
 
@@ -31,7 +31,7 @@
 - **极简三栏工作台**：可折叠侧边栏 + 可折叠/拖拽调宽的帖子列表（双击重置）+ 无边框沉浸阅读流；支持 `Warm Charcoal` / `Obsidian` / `Warm Paper` / `Cool Mist` 四套配色与紧凑/标准/宽松密度。
 - **无缝加载**：`document-start` 同步注入同色遮罩，刷新不闪原站；自动跳过登录、注册、2FA、`/jump` 外链跳转页与 Cloudflare 验证页面。
 - **全板块 & 自定义排序**：完整覆盖 `广场 / 日常 / 技术 / 情报 / 测评 / 交易 / 拼车 / 推广 / 生活 / Dev / 贴图 / 曝光 / 内版 / 沙盒`；设置内可隐藏或上下排序板块（广场不可隐藏）。
-- **多页拉取 & 筛选排序**：中栏顶部可展开工具条，支持 `+3页 / +5页` 追加拉取、按 `默认 / 浏览↓ / 评论↓` 排序，以及阅读等级上限与 `1 / 3 / 7 / 30 天内` 过滤。
+- **多页拉取 & 筛选排序**：中栏顶部自带 **`新评 | 新帖`** 一键切换，展开工具条支持 `+3页 / +5页` 追加拉取、按 `默认 / 浏览↓ / 评论↓` 排序，以及阅读等级上限与 `1 / 3 / 7 / 30 天内` 过滤。
 - **清爽阅读**：纯 CSS 即时开关**隐藏用户签名档**；帖子内支持搜楼层与快速跳页；浏览历史新增 **「最近关闭」** 一键恢复（最多 25 条）。
 - **多图缩放灯箱**：自动收集同帖图片，支持 `← / →` 切换、滚轮缩放（`0.5×–4×`）、拖拽平移、双击重置、打开原图与下载。
 - **智能图床防盗链**：仅对已知拦截来源的 CDN 使用 `no-referrer`，个人图床与防盗链图床默认使用 `origin`，加载失败自动切换策略重试一次。
@@ -43,7 +43,7 @@
   - 对接原站实测接口（`POST /api/notification/message/send` 与 `GET /api/notification/message/with/<uid>`），支持 Markdown、`Ctrl+Enter` 快捷发送与即时气泡回显，全程不跳原站；
   - 通知中心（回复 / `@我` / 私信）支持未读角标同步、系统通知逐条保留，以及 Markdown 链接一键跳转原帖指定楼层。
 - **搜索切换（帖子 / 个人）**：`Ctrl+K` 搜索面板支持切换 **「搜索帖子」** 与 **「搜索个人 / UID」**——输入数字 UID 可精准查询资料，输入用户名自动聚合本地已知用户与全站检索，结果卡支持一键进主页或发私信。
-- **用户浮窗 & 参考分**：点击任意头像/昵称弹出资料浮窗，直达 TA 的主题、评论、独立简介（支持 GFM 表格）；展示本地计算的 `0–100` 信誉活跃参考分（非官方信用）及打赏/转账快捷入口。
+- **用户浮窗 & 参考分**：点击任意头像/昵称弹出资料浮窗，直达 TA 的主题、评论、独立简介（支持 GFM 表格）；展示本地计算的 `0–100` 信誉活跃参考分（非官方信用）及打赏/转账快捷入口；个人主页与自身浮窗新增 **「编辑简介 / 原站设置」** 快捷面板（直达资料、签名、偏好、安全 2FA 与鸡腿账单）。
 - **完整原站互动**：主楼 `#0` 与所有评论均支持加鸡腿、赞同、反对、计数回显、复制直链、引用回复；支持官方收藏同步与标题/正文双模式搜索。
 - **内嵌交互式投票**：自动将 `nsapp://vote?id=...` 渲染为可交互投票卡片（对齐原站 `vote_item_id` 与 `x-dynamic-sign` 契约）。
 

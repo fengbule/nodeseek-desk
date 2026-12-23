@@ -316,10 +316,16 @@
             ? pc.floor_id
             : pc.floor;
         const fidx = rawFloor !== undefined && rawFloor !== null && rawFloor !== "" ? Number(rawFloor) : NaN;
+        const numVote = (...vals) => {
+          for (const v of vals) {
+            if (v !== undefined && v !== null && v !== "" && Number.isFinite(Number(v))) return Math.max(0, Number(v));
+          }
+          return 0;
+        };
         const votes = {
-          likes: Number(pc.like || pc.likes || pc.likeCount || pc.chicken || 0),
-          upvotes: Number(pc.upvote || pc.upvotes || pc.upvoteCount || 0),
-          dislikes: Number(pc.dislike || pc.dislikes || pc.dislikeCount || 0)
+          likes: numVote(pc.like, pc.likes, pc.likeCount, pc.like_count, pc.nLike, pc.n_like, pc.chicken),
+          upvotes: numVote(pc.upvote, pc.upvotes, pc.upvoteCount, pc.upvote_count, pc.nUpvote, pc.n_upvote),
+          dislikes: numVote(pc.dislike, pc.dislikes, pc.dislikeCount, pc.dislike_count, pc.nDislike, pc.n_dislike, pc.downvote, pc.downvotes, pc.downvoteCount, pc.down_count, pc.nDownvote, pc.opp, pc.opposition)
         };
         if (fidx === 0) {
           if (cid > 0 && !opCommentId) opCommentId = cid;
@@ -386,7 +392,30 @@
         (opUID > 0 && a.uid === opUID) ||
         (opAuthor && opAuthor !== "坛友" && a.name === opAuthor);
 
-      const meta = commentMetaByFloor.get(floor) || { likes: 0, upvotes: 0, dislikes: 0 };
+      const readDomVote = (selList, iconSel) => {
+        for (const s of selList) {
+          const hit = el.querySelector(s);
+          if (hit) {
+            const n = extractInt(hit.textContent);
+            if (n > 0) return n;
+          }
+        }
+        const ico = el.querySelector(iconSel);
+        if (ico) {
+          const wrap = ico.closest("button, span, a, .menu-item");
+          if (wrap) {
+            const n = extractInt(wrap.textContent);
+            if (n > 0) return n;
+          }
+        }
+        return 0;
+      };
+      const baseMeta = commentMetaByFloor.get(floor) || { likes: 0, upvotes: 0, dislikes: 0 };
+      const meta = {
+        likes: baseMeta.likes || readDomVote([".like-count", ".chicken-count"], 'use[href*="drumstick"], use[href*="chicken"], use[href*="like"]'),
+        upvotes: baseMeta.upvotes || readDomVote([".upvote-count"], 'use[href*="thumbs-up"], use[href*="upvote"]'),
+        dislikes: baseMeta.dislikes || readDomVote([".dislike-count", ".downvote-count", '[data-vote="dislike"]'], 'use[href*="thumbs-down"], use[href*="dislike"], use[href*="downvote"]')
+      };
       comments.push({
         id: el.id || `floor-${floor}`,
         commentId,
@@ -945,14 +974,14 @@
       return parsed;
     },
 
-    async fetchFeed(category = "all", page = 1, sourceMode = "auto") {
+    async fetchFeed(category = "all", page = 1, sourceMode = "auto", timeSort = "reply") {
       const cat = ns.normalizeCategory(category);
       if (sourceMode === "rss") {
         const rss = await this.fetchRSS();
         const items = cat === "all" ? rss.items : rss.items.filter((i) => i.category === cat);
         return { items, hasMore: false, source: "rss", user: null };
       }
-      const path =
+      const basePath =
         cat === "all"
           ? page <= 1
             ? "/"
@@ -960,9 +989,17 @@
           : page <= 1
           ? `/categories/${cat}`
           : `/categories/${cat}/page-${page}`;
+      const path = timeSort === "post" ? `${basePath}?sortBy=postTime` : basePath;
       try {
         const doc = await fetchHTML(path);
-        return parseFeedDocument(doc, cat);
+        const parsed = parseFeedDocument(doc, cat);
+        if (timeSort === "post" && Array.isArray(parsed.items) && parsed.items.length > 1) {
+          // Ensure newest-created posts appear first even if server ignores sortBy param
+          const pinned = parsed.items.filter((it) => it.isPinned);
+          const normal = parsed.items.filter((it) => !it.isPinned).sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
+          parsed.items = pinned.concat(normal);
+        }
+        return parsed;
       } catch (err) {
         if (sourceMode === "auto") {
           const rss = await this.fetchRSS();
@@ -979,13 +1016,13 @@
       }
     },
 
-    async fetchMultipleFeedPages(category = "all", startPage = 1, count = 3, sourceMode = "auto") {
+    async fetchMultipleFeedPages(category = "all", startPage = 1, count = 3, sourceMode = "auto", timeSort = "reply") {
       const safeCount = Math.max(1, Math.min(5, Number(count) || 3));
       const base = Math.max(1, Number(startPage) || 1);
       const pages = [];
       for (let i = 0; i < safeCount; i++) pages.push(base + i);
       const settled = await Promise.allSettled(
-        pages.map((p) => this.fetchFeed(category, p, sourceMode === "rss" ? "rss" : "web"))
+        pages.map((p) => this.fetchFeed(category, p, sourceMode === "rss" ? "rss" : "web", timeSort))
       );
       const seen = new Set();
       const merged = [];
@@ -1282,12 +1319,18 @@
     },
 
     _dmThreads: new Map(),
+    _dmFullLoaded: new Set(),
+    _dmDiag: new Map(),
 
     getDMThread(peerUID) {
       const id = Number(peerUID || 0);
       if (!id) return [];
       const arr = this._dmThreads.get(id);
       return Array.isArray(arr) ? arr : [];
+    },
+
+    getDMDiag(peerUID) {
+      return this._dmDiag.get(Number(peerUID || 0)) || "";
     },
 
     async fetchNotifications(kind = "reply", meUID = 0) {
@@ -1298,7 +1341,7 @@
       };
       const raw = await getJSON(map[kind] || map.reply);
       if (raw.success === false) throw new Error(raw.message || "获取通知失败（请先登录）");
-      const list = kind === "message" ? raw.msgArray || raw.data || [] : raw.data || raw.list || [];
+      const list = kind === "message" ? raw.msgArray || raw.messages || raw.data || raw.list || [] : raw.data || raw.list || raw.msgArray || [];
 
       if (kind === "message") {
         const seenPeer = new Set();
@@ -1306,14 +1349,14 @@
         const out = [];
         for (let idx = 0; idx < list.length; idx++) {
           const m = list[idx];
-          const senderID = Number(m.sender_id || 0);
-          const receiverID = Number(m.receiver_id || 0);
+          const senderID = Number(m.sender_id ?? m.senderId ?? m.from_member_id ?? 0);
+          const receiverID = Number(m.receiver_id ?? m.receiverId ?? m.to_member_id ?? 0);
           const isFromMe = meUID > 0 && senderID === Number(meUID);
           const peerUID = isFromMe && receiverID > 0 ? receiverID : senderID;
           const peerName = isFromMe ? (m.receiver_name || m.sender_name || "私信会话") : (m.sender_name || m.receiver_name || "私信会话");
           const isSystem = peerUID === 5230 || /系统通知/.test(peerName);
-          const rawId = Number(m.max_id || m.id || 0);
-          const dmInfo = formatDMContent(m.content || "");
+          const rawId = Number(m.max_id ?? m.id ?? m.msg_id ?? m.notification_id ?? 0);
+          const dmInfo = formatDMContent(m.content || m.message || "");
           const entry = {
             id: rawId || idx + 1,
             rawId,
@@ -1332,7 +1375,7 @@
             excerpt: dmInfo.excerpt,
             contentHTML: dmInfo.contentHTML,
             read: isFromMe || Boolean(m.viewed || m.read),
-            createdAt: String(m.created_at || "").slice(0, 16).replace("T", " ")
+            createdAt: String(m.created_at || m.createdAt || "").slice(0, 16).replace("T", " ")
           };
           if (peerUID > 0 && !isSystem) {
             if (!threadBuckets.has(peerUID)) threadBuckets.set(peerUID, []);
@@ -1347,17 +1390,21 @@
         }
         for (const [puid, arr] of threadBuckets.entries()) {
           arr.reverse(); // chronological order for chat bubbles
-          this._dmThreads.set(puid, arr);
+          // Never overwrite a full thread already fetched from /api/notification/message/with/<uid>
+          const existing = this._dmThreads.get(puid);
+          if (!this._dmFullLoaded.has(puid) && (!existing || existing.length <= arr.length)) {
+            this._dmThreads.set(puid, arr);
+          }
         }
         return out;
       }
 
       return list.map((m, idx) => {
-        const rawId = Number(m.id || 0);
-        const postId = Number(m.post_id || 0);
-        const floor = Number(m.floor_id || m.floor || 0);
+        const rawId = Number(m.id ?? m.notification_id ?? m.reply_id ?? m.at_id ?? m.msg_id ?? m.max_id ?? 0);
+        const postId = Number(m.post_id ?? m.postId ?? 0);
+        const floor = Number(m.floor_id ?? m.floorId ?? m.floor ?? 0);
         const page = floor > 0 ? Math.floor((floor - 1) / 10) + 1 : 1;
-        const actorUID = Number(m.commenter_id || m.from_member_id || m.sender_id || 0);
+        const actorUID = Number(m.commenter_id ?? m.from_member_id ?? m.sender_id ?? m.member_id ?? 0);
         const parsedExcerpt = new DOMParser().parseFromString(
           `<div>${String(m.content || m.message || "")}</div>`,
           "text/html"
@@ -1376,10 +1423,10 @@
           postId,
           floor,
           page,
-          title: m.title || m.post_title || `帖子 #${postId}`,
+          title: m.title || m.post_title || (postId ? `帖子 #${postId}` : "通知"),
           excerpt,
           read: Boolean(m.viewed || m.read),
-          createdAt: String(m.created_at || "").slice(0, 16).replace("T", " ")
+          createdAt: String(m.created_at || m.createdAt || "").slice(0, 16).replace("T", " ")
         };
       });
     },
@@ -1395,22 +1442,20 @@
         bodyKey = "";
       }
       const cleanIds = Array.isArray(ids) ? ids.map(Number).filter((n) => n > 0) : [];
-      if (kind === "message") {
-        if (all === true) {
-          return await postJSON(`${path}?all=true`, {}, false);
-        }
-        if (cleanIds.length) {
-          return await postJSON(path, { ids: cleanIds }, false);
-        }
+      if (all === true) {
+        return await postJSON(`${path}?all=true`, {}, false);
+      }
+      // Never auto-escalate single-item markRead to ?all=true (avoids wiping other unread red dots!)
+      if (!cleanIds.length) {
         return { success: false, skipped: true };
       }
-      if (all === true || !cleanIds.length || !bodyKey) {
-        return await postJSON(`${path}?all=true`, {}, false);
+      if (kind === "message") {
+        return await postJSON(path, { ids: cleanIds }, false);
       }
       return await postJSON(path, { [bodyKey]: cleanIds }, false);
     },
 
-    async fetchDMThread(peerUID, meUID = 0, peerName = "") {
+    async fetchDMThread(peerUID, meUID = 0, peerName = "", meName = "") {
       const id = Number(peerUID || 0);
       if (!id) return [];
       const resp = await fetch(`${ns.BASE_URL}/api/notification/message/with/${id}`, {
@@ -1431,38 +1476,79 @@
       if (!resp.ok || (raw && raw.success === false)) {
         throw new Error((raw && (raw.message || raw.msg)) || `获取私信记录失败 (HTTP ${resp.status})`);
       }
-      const list = Array.isArray(raw)
-        ? raw
-        : raw.msgArray || raw.messages || raw.talk || raw.data || raw.list || (raw.result && (raw.result.msgArray || raw.result.messages || raw.result.data)) || [];
+
+      // Smart recursive extractor for NodeSeek DM array shapes (depth 1-2)
+      const ARRAY_KEYS = ["msgArray", "messages", "msgList", "talkArray", "talkList", "talk", "conversation", "records", "rows", "items", "list", "data", "result", "msgs"];
+      const findArray = (obj, depth = 0) => {
+        if (Array.isArray(obj)) return obj;
+        if (!obj || typeof obj !== "object" || depth > 2) return null;
+        for (const k of ARRAY_KEYS) {
+          if (Array.isArray(obj[k])) return obj[k];
+        }
+        for (const k of ["data", "result", "talk", "conversation"]) {
+          if (obj[k] && typeof obj[k] === "object") {
+            const inner = findArray(obj[k], depth + 1);
+            if (Array.isArray(inner)) return inner;
+          }
+        }
+        return null;
+      };
+      const list = findArray(raw) || [];
+      if (!list.length && raw && typeof raw === "object") {
+        this._dmDiag.set(id, Object.keys(raw).slice(0, 10).join(", "));
+      } else {
+        this._dmDiag.delete(id);
+      }
+
       const peerObjName =
-        (raw.talkTo && (raw.talkTo.member_name || raw.talkTo.name)) ||
-        (raw.user && (raw.user.member_name || raw.user.name)) ||
+        (raw.talkTo && (raw.talkTo.member_name || raw.talkTo.name || raw.talkTo.username)) ||
+        (raw.user && (raw.user.member_name || raw.user.name || raw.user.username)) ||
+        (raw.peer && (raw.peer.member_name || raw.peer.name)) ||
         peerName ||
         `UID ${id}`;
       const me = Number(meUID || 0);
-      const parsed = (Array.isArray(list) ? list : []).map((m, idx) => {
-        const senderID = Number(m.sender_id ?? m.senderId ?? m.from_id ?? m.from_member_id ?? m.fromUid ?? m.senderUid ?? 0);
-        const receiverID = Number(m.receiver_id ?? m.receiverId ?? m.to_id ?? m.to_member_id ?? m.receiverUid ?? 0);
-        const isFromMe =
-          typeof m.isFromMe === "boolean"
-            ? m.isFromMe
-            : typeof m.isSelf === "boolean"
-            ? m.isSelf
-            : senderID > 0 && me > 0
-            ? senderID === me
-            : senderID > 0
-            ? senderID !== id
-            : receiverID === id;
-        const rawContent = String(m.content ?? m.message ?? m.text ?? m.markdown ?? "");
+      const myNameLower = String(meName || "").trim().toLowerCase();
+      const parsed = list.map((m, idx) => {
+        const senderObj = m && typeof m.sender === "object" && m.sender ? m.sender : null;
+        const recvObj = m && typeof m.receiver === "object" && m.receiver ? m.receiver : null;
+        const senderID = Number(
+          m.sender_id ?? m.senderId ?? m.from_id ?? m.from_member_id ?? m.fromUid ?? m.senderUid ??
+          (typeof m.from === "number" || /^\d+$/.test(String(m.from || "")) ? m.from : 0) ??
+          (senderObj && (senderObj.member_id || senderObj.uid || senderObj.id)) ??
+          0
+        );
+        const receiverID = Number(
+          m.receiver_id ?? m.receiverId ?? m.to_id ?? m.to_member_id ?? m.receiverUid ??
+          (typeof m.to === "number" || /^\d+$/.test(String(m.to || "")) ? m.to : 0) ??
+          (recvObj && (recvObj.member_id || recvObj.uid || recvObj.id)) ??
+          0
+        );
+        const senderName = String(
+          m.sender_name ?? m.senderName ?? m.from_name ??
+          (senderObj && (senderObj.member_name || senderObj.name || senderObj.username)) ??
+          ""
+        ).trim();
+        let isFromMe = false;
+        if (typeof m.isFromMe === "boolean") isFromMe = m.isFromMe;
+        else if (typeof m.isSelf === "boolean") isFromMe = m.isSelf;
+        else if (typeof m.is_me === "boolean") isFromMe = m.is_me;
+        else if (m.direction === "out" || m.direction === "sent") isFromMe = true;
+        else if (m.direction === "in" || m.direction === "received") isFromMe = false;
+        else if (senderID > 0 && me > 0) isFromMe = senderID === me;
+        else if (senderID > 0) isFromMe = senderID !== id;
+        else if (receiverID > 0) isFromMe = receiverID === id;
+        else if (myNameLower && senderName) isFromMe = senderName.toLowerCase() === myNameLower;
+
+        const rawContent = String(m.content ?? m.message ?? m.text ?? m.markdown ?? m.body ?? m.msg ?? "");
         const dmInfo = formatDMContent(rawContent);
         const rawId = Number(m.id ?? m.msg_id ?? m.message_id ?? m.max_id ?? 0);
-        const rawTime = String(m.created_at ?? m.createdAt ?? m.time ?? m.updated_at ?? "");
+        const rawTime = String(m.created_at ?? m.createdAt ?? m.time ?? m.send_time ?? m.updated_at ?? "");
         const ts = Date.parse(rawTime) || 0;
         return {
           id: rawId || idx + 1,
           rawId,
           kind: "message",
-          actor: isFromMe ? (m.sender_name || m.senderName || "我") : (m.sender_name || m.senderName || peerObjName),
+          actor: isFromMe ? (senderName || meName || "我") : (senderName || peerObjName),
           actorUID: senderID || (isFromMe ? me : id),
           peerUID: id,
           isFromMe,
@@ -1485,6 +1571,7 @@
         return (a.rawId || a.id) - (b.rawId || b.id);
       });
       this._dmThreads.set(id, parsed);
+      this._dmFullLoaded.add(id);
       return parsed;
     },
 

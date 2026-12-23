@@ -246,6 +246,8 @@
         dmReplyDraft: "",
         dmSending: false,
         dmLastError: "",
+        dmLoading: false,
+        dmLoadError: "",
 
         floatCalc: null, // { open, x, y, targetId, calc, rates, rateStatus, matchedCount, sourcePostId }
 
@@ -654,7 +656,7 @@
           this.refreshUnread();
           return;
         } else {
-          res = await ns.api.fetchFeed(this.state.category, targetPage, this.prefs.sourceMode);
+          res = await ns.api.fetchFeed(this.state.category, targetPage, this.prefs.sourceMode, this.prefs.feedTimeSort || "reply");
         }
 
         if (res.user && res.user.signedIn && !this.state.user.signedIn) {
@@ -875,13 +877,13 @@
       if (this.state.view === "notifications") this.renderList(true);
 
       try {
-        const allowAllFallback = markAll || (kind === "message" && otherUnreadLeft === 0 && Number(this.state.unread.message || 0) === 0);
-        const res = await ns.api.markNotificationsRead(kind, rawId > 0 ? [rawId] : [], markAll);
-        if (res && res.success === false && allowAllFallback) {
+        const res = await ns.api.markNotificationsRead(kind, rawId > 0 ? [rawId] : [], markAll === true);
+        // Only escalate to ?all=true when the user explicitly clicked "全部已读"
+        if (markAll === true && res && res.success === false) {
           await ns.api.markNotificationsRead(kind, [], true);
         }
       } catch (_) {
-        if (markAll) {
+        if (markAll === true) {
           try {
             await ns.api.markNotificationsRead(kind, [], true);
           } catch (__) {}
@@ -2507,6 +2509,17 @@
                 this.state.user.coin = res.coin;
                 this.renderSidebar();
               }
+              // Persist updated vote count in memory so re-renders (onlyOP/sort) keep it
+              if (this.state.post && Number(this.state.post.id) === pid) {
+                const field = kind === "like" ? "likes" : kind === "upvote" ? "upvotes" : "dislikes";
+                if (cid > 0 && cid === Number(this.state.post.opCommentId || 0)) {
+                  this.state.post.opVotes = this.state.post.opVotes || { likes: 0, upvotes: 0, dislikes: 0 };
+                  this.state.post.opVotes[field] = nextCnt;
+                } else if (cid > 0 && Array.isArray(this.state.post.comments)) {
+                  const targetC = this.state.post.comments.find((c) => Number(c.commentId) === cid);
+                  if (targetC) targetC[field] = nextCnt;
+                }
+              }
               const label = kind === "like" ? "鸡腿" : kind === "upvote" ? "赞" : "踩";
               const extra = kind === "like" && res && typeof res.coin === "number" ? `（剩余 ${res.coin} 鸡腿）` : "";
               this.toast((!isVoted ? `已${label}` : `已取消${label}`) + extra, "success");
@@ -2667,6 +2680,27 @@
         case "dm-send-reply":
           this.handleSendDMReply();
           break;
+        case "dm-refresh-thread":
+          if (this.state.activeDM && this.state.activeDM.peerUID && !this.state.activeDM.isSystem) {
+            this.openDMWithUser(this.state.activeDM.peerUID, this.state.activeDM.actor || "", true);
+          }
+          break;
+        case "set-feed-time-sort": {
+          const mode = btn.dataset.mode === "post" ? "post" : "reply";
+          if ((this.prefs.feedTimeSort || "reply") === mode) break;
+          ns.savePrefs({ feedTimeSort: mode }).then((p) => {
+            this.prefs = p;
+            this.state.page = 1;
+            this.toast(mode === "post" ? "已切换为：新帖优先（按发布时间）" : "已切换为：新评优先（按最新回复）", "info");
+            this.loadList(false);
+          });
+          break;
+        }
+        case "open-account-links":
+          this.closePopover();
+          this.state.modal = { type: "account-links" };
+          this.renderModal();
+          break;
         case "dm-copy-draft": {
           const text = String(this.state.dmReplyDraft || "").trim();
           if (text && navigator.clipboard) {
@@ -2688,7 +2722,7 @@
 
           if (notifKind === "message") {
             const peerUID = Number(btn.dataset.peerUid || 0);
-            const item = this.state.items.find((x) => Number(x.rawId) === notifId || (peerUID > 0 && Number(x.peerUID) === peerUID));
+            const item = this.state.items.find((x) => (notifId > 0 && Number(x.rawId) === notifId) || (peerUID > 0 && Number(x.peerUID) === peerUID));
             this.state.rightMode = "dm";
             this.state.activeDM = item || {
               actor: btn.dataset.actor || "私信会话",
@@ -2699,24 +2733,50 @@
             };
             this.state.dmReplyDraft = "";
             this.state.dmLastError = "";
+            this.state.dmLoadError = "";
             this.state.mobileDetail = true;
-            this.markNotifRead("message", notifId, false);
+            if (item && !item.read && notifId > 0) {
+              this.markNotifRead("message", notifId, false);
+            }
+            const shouldFetchThread = peerUID > 0 && !(this.state.activeDM && this.state.activeDM.isSystem) && ns.api.fetchDMThread;
+            this.state.dmLoading = Boolean(shouldFetchThread);
             this.renderDetail(false);
-            if (peerUID > 0 && !(this.state.activeDM && this.state.activeDM.isSystem) && ns.api.fetchDMThread) {
-              ns.api.fetchDMThread(peerUID, this.state.user.uid, this.state.activeDM.actor)
+            if (shouldFetchThread) {
+              const token = (this._dmFetchToken = (this._dmFetchToken || 0) + 1);
+              ns.api.fetchDMThread(peerUID, this.state.user.uid, this.state.activeDM.actor, this.state.user.username)
                 .then((thread) => {
-                  if (thread && thread.length && this.state.rightMode === "dm" && this.state.activeDM && Number(this.state.activeDM.peerUID) === peerUID) {
-                    this.state.activeDM = Object.assign({}, this.state.activeDM, { actor: this.state.activeDM.actor || thread[thread.length - 1].actor });
+                  if (this._dmFetchToken !== token) return;
+                  this.state.dmLoading = false;
+                  this.state.dmLoadError = "";
+                  if (this.state.rightMode === "dm" && this.state.activeDM && Number(this.state.activeDM.peerUID) === peerUID) {
+                    if (thread && thread.length) {
+                      this.state.activeDM = Object.assign({}, this.state.activeDM, {
+                        actor: this.state.activeDM.actor || thread[thread.length - 1].actor,
+                        createdAt: thread[thread.length - 1].createdAt || this.state.activeDM.createdAt
+                      });
+                    }
                     this.renderDetail(true);
+                    const scroller = this.rootEl.querySelector(".nsc-detail-scroll");
+                    if (scroller) scroller.scrollTop = scroller.scrollHeight;
                   }
                 })
-                .catch(() => {});
+                .catch((err) => {
+                  if (this._dmFetchToken !== token) return;
+                  this.state.dmLoading = false;
+                  this.state.dmLoadError = (err && err.message) || "加载对话记录失败";
+                  if (this.state.rightMode === "dm" && this.state.activeDM && Number(this.state.activeDM.peerUID) === peerUID) {
+                    this.renderDetail(true);
+                  }
+                });
             }
             break;
           }
 
           if (notifKind) {
-            this.markNotifRead(notifKind, notifId, false);
+            const nItem = this.state.items.find((x) => notifId > 0 && Number(x.rawId) === notifId);
+            if (nItem && !nItem.read && notifId > 0) {
+              this.markNotifRead(notifKind, notifId, false);
+            }
           }
 
           if (pid) {
@@ -2726,6 +2786,8 @@
             }
             this.state.targetFloor = floor;
             this.openPost(pid, ppage);
+          } else if (notifKind) {
+            this.toast("该通知未关联有效帖子（可能已被删除）", "info");
           }
           break;
         }
@@ -3024,6 +3086,10 @@
         const uid = Number(btn.dataset.uid || 0);
         this.closePopover();
         window.open(`${ns.BASE_URL}${uid ? `/space/${uid}` : "/credit"}`, "_blank", "noopener");
+      } else if (act === "open-account-links") {
+        this.closePopover();
+        this.state.modal = { type: "account-links" };
+        this.renderModal();
       } else if (act === "open-dm-with-user") {
         const uid = Number(btn.dataset.uid || 0);
         const name = btn.dataset.name || "";
@@ -4502,6 +4568,10 @@
             ${this.prefs.sidebarCollapsed ? `<button type="button" class="nsc-btn ghost icon-only" data-action="toggle-sidebar" title="展开侧边栏">${I.sidebar(14)}</button>` : ""}
             <span class="nsc-list-title">${esc(title)}</span>
             <span class="nsc-source-pill ${this.state.listSource === "rss" ? "rss" : ""}" data-action="toggle-source" style="cursor:pointer" title="点击切换数据源模式">${esc(this.state.listSource)}</span>
+            ${this.state.view === "feed" ? `<div class="nsc-time-sort-seg" role="group" aria-label="排序方式">
+              <button type="button" class="nsc-time-sort-btn ${(this.prefs.feedTimeSort || "reply") !== "post" ? "active" : ""}" data-action="set-feed-time-sort" data-mode="reply" title="按最新回复排序（新评优先）">新评</button>
+              <button type="button" class="nsc-time-sort-btn ${this.prefs.feedTimeSort === "post" ? "active" : ""}" data-action="set-feed-time-sort" data-mode="post" title="按发帖时间排序（新帖优先）">新帖</button>
+            </div>` : ""}
           </div>
           <div class="nsc-list-actions">
             ${(this.state.view === "feed" || this.state.view === "search") ? `<button type="button" class="nsc-btn ghost icon-only ${this.state.feedFilterOpen || this.state.feedSort !== "default" || this.state.feedMaxRank > 0 || this.state.feedDays > 0 ? "active" : ""}" data-action="toggle-feed-filter" title="筛选 / 排序 / 多页拉取">${I.sort ? I.sort(13) : "⇅"}</button>` : ""}
@@ -4628,6 +4698,7 @@
             <span>space</span><span>/</span><strong>${esc(name)}</strong>
           </div>
           <div class="nsc-detail-toolbar">
+            ${isSelf ? `<button type="button" class="nsc-btn sm" data-action="open-account-links">${I.edit(13)}<span>编辑资料 / 设置</span></button>` : ""}
             <button type="button" class="nsc-btn sm" data-action="profile-native">${I.external(13)}<span>原站主页</span></button>
           </div>
         </div>
@@ -4709,12 +4780,22 @@
         const linkedName = dm.linkedUserName || (linkedUID ? `UID ${linkedUID}` : "");
         const showLinkedUserBtn = linkedUID > 0 && linkedUID !== Number(dm.peerUID || 0);
         const threadMsgs = (!dm.isSystem && dm.peerUID && ns.api.getDMThread) ? ns.api.getDMThread(dm.peerUID) : [];
-        const bubblesHTML = threadMsgs.length > 0
-          ? `<div class="nsc-dm-thread">${threadMsgs.map((tm) => `<div class="nsc-dm-msg-row ${tm.isFromMe ? "is-me" : ""}">
+        const dmDiag = (!dm.isSystem && dm.peerUID && ns.api.getDMDiag) ? ns.api.getDMDiag(dm.peerUID) : "";
+        let bubblesHTML = "";
+        if (this.state.dmLoading && !threadMsgs.length) {
+          bubblesHTML = `<div class="nsc-dm-bubble" style="color:var(--fg-muted);font-size:13px">正在加载与 ${esc(dm.actor || "对方")} 的完整对话记录...</div>`;
+        } else if (threadMsgs.length > 0) {
+          bubblesHTML = `<div class="nsc-dm-thread">${threadMsgs.map((tm) => `<div class="nsc-dm-msg-row ${tm.isFromMe ? "is-me" : ""}">
               <div class="nsc-dm-msg-bubble nsc-prose">${tm.contentHTML || `<p>${esc(tm.excerpt || "")}</p>`}</div>
               <div class="nsc-dm-msg-time">${tm.isFromMe ? "我 · " : `${esc(tm.actor || "")} · `}${esc(tm.createdAt || "")}</div>
-            </div>`).join("")}</div>`
-          : `<div class="nsc-dm-bubble nsc-prose">${dm.contentHTML || `<p>${esc(dm.excerpt || "（无消息预览）")}</p>`}</div>`;
+            </div>`).join("")}</div>`;
+        } else if (this.state.dmLoadError) {
+          bubblesHTML = `<div class="nsc-dm-inline-err" style="margin-top:12px"><span>对话记录加载失败：${esc(this.state.dmLoadError)}</span><button type="button" class="nsc-btn sm" data-action="dm-refresh-thread">重试</button></div>`;
+        } else if (dm.contentHTML || dm.excerpt) {
+          bubblesHTML = `<div class="nsc-dm-bubble nsc-prose">${dm.contentHTML || `<p>${esc(dm.excerpt || "")}</p>`}</div>`;
+        } else {
+          bubblesHTML = `<div class="nsc-dm-bubble" style="color:var(--fg-muted);font-size:12.5px">${dmDiag ? `暂未解析到对方消息记录（接口返回字段：${esc(dmDiag)}，可点右上角刷新或去原站查看）` : "暂无历史消息记录，可在下方直接发送第一条私信。"}</div>`;
+        }
         const canReplyInline = !dm.isSystem && Number(dm.peerUID || 0) > 0;
         el.innerHTML = `
           <div class="nsc-detail-header">
@@ -4723,6 +4804,7 @@
               <span>message</span><span>/</span><strong>${esc(dm.actor || "私信会话")}</strong>
             </div>
             <div class="nsc-detail-toolbar">
+              ${canReplyInline ? `<button type="button" class="nsc-btn ghost icon-only" data-action="dm-refresh-thread" title="刷新与对方的完整对话记录" ${this.state.dmLoading ? "disabled" : ""}>${I.refresh(13)}</button>` : ""}
               ${showLinkedUserBtn ? `<button type="button" class="nsc-btn sm" data-action="open-user-popover" data-popover-trigger="user" data-uid="${linkedUID}" data-name="${esc(linkedName)}">${I.user(13)}<span>${esc(linkedName)}</span></button>` : ""}
               ${dm.peerUID && !dm.isSystem ? `<button type="button" class="nsc-btn sm" data-action="open-user-popover" data-popover-trigger="user" data-uid="${dm.peerUID}" data-name="${esc(dm.actor || "")}">${I.user(13)}<span>对方资料</span></button>` : ""}
               ${hasTargetPost ? `<button type="button" class="nsc-btn primary sm" data-action="open-dm-target" data-post-id="${dm.postId}" data-page="${dm.page || 1}" data-floor="${dm.floor || 0}">${I.link(13)}<span>${targetLabel}</span></button>` : `<button type="button" class="nsc-btn sm" data-action="open-native-dm" data-peer-uid="${dm.peerUID || 0}">${I.external(13)}<span>原站完整对话</span></button>`}
@@ -5203,6 +5285,7 @@
             </div>
             <div class="nsc-pop-menu">
               <button type="button" class="nsc-pop-item" data-pop-action="my-profile"><span class="left">${I.user(14)}<span>我的个人主页</span></span></button>
+              <button type="button" class="nsc-pop-item" data-pop-action="open-account-links"><span class="left">${I.edit(14)}<span>编辑简介 / 原站设置</span></span></button>
               <button type="button" class="nsc-pop-item" data-pop-action="open-collections"><span class="left">${I.bookmark(14)}<span>官方收藏</span></span></button>
               <button type="button" class="nsc-pop-item" data-pop-action="open-notifications"><span class="left">${I.bell(14)}<span>通知中心</span></span>${unread > 0 ? `<span class="nsc-pop-badge">${unread > 99 ? "99+" : unread}</span>` : ""}</button>
               <button type="button" class="nsc-pop-item" data-pop-action="open-filter-center" data-tab="checkin"><span class="left">${I.shield(14)}<span>过滤 / 拉黑 / 签到日志</span></span></button>
@@ -5570,6 +5653,39 @@
             }
           });
         }
+        return;
+      }
+
+      if (m.type === "account-links") {
+        const links = [
+          { title: "个人资料 & 简介", desc: "编辑昵称展示、个人 Readme 简介", path: "/setting#profile" },
+          { title: "个性签名 & 联系", desc: "设置回帖签名档、Telegram 等联系方式", path: "/setting#signature" },
+          { title: "偏好与默认排序", desc: "新帖/新评默认排序、阅读与显示偏好", path: "/setting#preference" },
+          { title: "账号安全 & 2FA", desc: "密码、邮箱、登录记录与二步验证", path: "/setting#security" },
+          { title: "鸡腿账单明细", desc: "查看每日签到与鸡腿收支记录", path: "/credit" },
+          { title: "原站消息设置", desc: "管理私信与通知推送偏好", path: "/notification#/setting" }
+        ];
+        this.modalHost.innerHTML = `
+          <div class="nsc-backdrop">
+            <div class="nsc-modal" style="max-width:520px">
+              <div class="nsc-modal-head">
+                <span>编辑资料 & 原站设置</span>
+                <button type="button" class="nsc-btn ghost icon-only" data-modal-action="close">${I.close(15)}</button>
+              </div>
+              <div class="nsc-modal-body">
+                <div class="nsc-field-hint" style="margin:0 0 10px">点击下方卡片会在新标签直达 NodeSeek 官方对应设置页（工作台本身保留不动）。如需在工作台内直接保存简介，只需在原站保存时抓一次请求 URL 与 Payload 发我即可。</div>
+                <div class="nsc-acct-link-grid">
+                  ${links.map((lk) => `<a class="nsc-acct-link-card" href="${esc(ns.BASE_URL + lk.path)}" target="_blank" rel="noopener noreferrer">
+                    <strong>${esc(lk.title)}</strong>
+                    <span>${esc(lk.desc)}</span>
+                  </a>`).join("")}
+                </div>
+              </div>
+              <div class="nsc-modal-foot">
+                <button type="button" class="nsc-btn primary" data-modal-action="close">完成</button>
+              </div>
+            </div>
+          </div>`;
         return;
       }
 
@@ -6094,7 +6210,7 @@
       this.state.feedMultiLoading = true;
       this.renderList(true);
       try {
-        const res = await ns.api.fetchMultipleFeedPages(this.state.category, this.state.page + 1, count, this.prefs.sourceMode);
+        const res = await ns.api.fetchMultipleFeedPages(this.state.category, this.state.page + 1, count, this.prefs.sourceMode, this.prefs.feedTimeSort || "reply");
         const exist = new Set(this.state.items.map((i) => i.id));
         const added = (res.items || []).filter((i) => !exist.has(i.id));
         this.state.items = this.state.items.concat(added);
@@ -6109,11 +6225,11 @@
       }
     }
 
-    async openDMWithUser(uid, name = "") {
+    async openDMWithUser(uid, name = "", forceRefresh = false) {
       const peerUID = Number(uid || 0);
       if (!peerUID) return;
       this.closePopover();
-      const cached = ns.api.getDMThread ? ns.api.getDMThread(peerUID) : [];
+      const cached = (!forceRefresh && ns.api.getDMThread) ? ns.api.getDMThread(peerUID) : [];
       const latest = cached.length ? cached[cached.length - 1] : null;
       this.state.rightMode = "dm";
       this.state.activeDM = latest || {
@@ -6126,6 +6242,8 @@
       };
       this.state.dmReplyDraft = "";
       this.state.dmLastError = "";
+      this.state.dmLoadError = "";
+      this.state.dmLoading = Boolean(ns.api.fetchDMThread);
       this.state.mobileDetail = true;
       this.renderDetail(false);
       // Focus DM reply box for instant typing
@@ -6135,18 +6253,31 @@
       }, 40);
       // Always refresh real conversation history from GET /api/notification/message/with/<uid>
       if (ns.api.fetchDMThread) {
+        const token = (this._dmFetchToken = (this._dmFetchToken || 0) + 1);
         try {
-          const refreshed = await ns.api.fetchDMThread(peerUID, this.state.user.uid, name);
-          if (this.state.rightMode === "dm" && this.state.activeDM && Number(this.state.activeDM.peerUID) === peerUID && refreshed.length) {
-            this.state.activeDM = Object.assign({}, this.state.activeDM, {
-              actor: name || this.state.activeDM.actor || `UID ${peerUID}`,
-              createdAt: refreshed[refreshed.length - 1].createdAt || this.state.activeDM.createdAt
-            });
+          const refreshed = await ns.api.fetchDMThread(peerUID, this.state.user.uid, name, this.state.user.username);
+          if (this._dmFetchToken !== token) return;
+          this.state.dmLoading = false;
+          this.state.dmLoadError = "";
+          if (this.state.rightMode === "dm" && this.state.activeDM && Number(this.state.activeDM.peerUID) === peerUID) {
+            if (refreshed.length) {
+              this.state.activeDM = Object.assign({}, this.state.activeDM, {
+                actor: name || this.state.activeDM.actor || `UID ${peerUID}`,
+                createdAt: refreshed[refreshed.length - 1].createdAt || this.state.activeDM.createdAt
+              });
+            }
             this.renderDetail(true);
             const scroller = this.rootEl.querySelector(".nsc-detail-scroll");
             if (scroller) scroller.scrollTop = scroller.scrollHeight;
           }
-        } catch (_) {}
+        } catch (err) {
+          if (this._dmFetchToken !== token) return;
+          this.state.dmLoading = false;
+          this.state.dmLoadError = (err && err.message) || "加载对话记录失败";
+          if (this.state.rightMode === "dm" && this.state.activeDM && Number(this.state.activeDM.peerUID) === peerUID) {
+            this.renderDetail(true);
+          }
+        }
       }
     }
 
