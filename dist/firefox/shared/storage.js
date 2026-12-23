@@ -5,6 +5,37 @@
   const DRAFTS_KEY = "nsc_drafts_v1";
   const SEEN_WATCH_KEY = "nsc_watch_seen_v1";
   const BOOT_HINT_KEY = "nsc_boot_hint_v1";
+  const USER_HINT_KEY = "nsc_user_hint_v1";
+
+  ns.readUserHint = function () {
+    try {
+      if (typeof localStorage === "undefined") return null;
+      const raw = localStorage.getItem(USER_HINT_KEY);
+      if (!raw) return null;
+      const u = JSON.parse(raw);
+      return u && u.uid ? u : null;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  ns.saveUserHint = function (user) {
+    try {
+      if (typeof localStorage === "undefined") return;
+      if (!user || !user.signedIn || !user.uid) return;
+      localStorage.setItem(
+        USER_HINT_KEY,
+        JSON.stringify({
+          signedIn: true,
+          uid: Number(user.uid),
+          username: String(user.username || ""),
+          avatar: String(user.avatar || ""),
+          rank: user.rank !== undefined ? user.rank : null,
+          coin: Number(user.coin || 0)
+        })
+      );
+    } catch (_) {}
+  };
 
   function writeBootHint(prefs) {
     try {

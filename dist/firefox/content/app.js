@@ -473,10 +473,16 @@
     }
 
     async init() {
+      // Paint cached user identity on frame 1 so sidebar never flashes logged-out
+      if (ns.readUserHint) {
+        const cachedU = ns.readUserHint();
+        if (cachedU) this.state.user = Object.assign({}, this.state.user, cachedU);
+      }
       try {
         const u = ns.api.extractUserFromDoc(document);
         if (u && u.signedIn) {
           this.state.user = Object.assign({}, this.state.user, u);
+          if (ns.saveUserHint) ns.saveUserHint(this.state.user);
           if (u.unViewedCount) {
             const c = u.unViewedCount;
             const r = Number(c.reply || 0), a = Number(c.atMe || 0), m = Number(c.message || 0);
@@ -528,6 +534,10 @@
               this.state.listNotice = "";
               if (parsed.user && parsed.user.signedIn && !this.state.user.signedIn) {
                 this.state.user = Object.assign({}, this.state.user, parsed.user);
+                if (ns.saveUserHint) ns.saveUserHint(this.state.user);
+              }
+              if (ns.api.seedFeedCache) {
+                ns.api.seedFeedCache(this.state.category, this.state.page, this.prefs.sourceMode, this.prefs.feedTimeSort || "reply", parsed);
               }
               usedSSRFeed = true;
             }
@@ -597,6 +607,7 @@
       const info = await ns.api.fetchUserInfo(this.state.user.uid);
       if (info) {
         this.state.user = Object.assign({}, this.state.user, info, { signedIn: true });
+        if (ns.saveUserHint) ns.saveUserHint(this.state.user);
         this.renderSidebar();
       }
     }
@@ -714,7 +725,7 @@
       this.renderSidebar();
     }
 
-    async loadList(append = false) {
+    async loadList(append = false, bypassCache = false) {
       if (append) {
         if (this.state.listLoadingMore || !this.state.hasMore || this.state.listLoading) return;
         this.state.listLoadingMore = true;
@@ -725,6 +736,7 @@
         this.renderList(false);
       }
 
+      const listToken = (this._listReqToken = (this._listReqToken || 0) + 1);
       const targetPage = append ? this.state.page + 1 : this.state.page;
       let appendedItems = [];
       let appendFailed = false;
@@ -748,6 +760,7 @@
           res = await ns.api.fetchCollections(targetPage);
         } else if (this.state.view === "notifications") {
           const notifItems = await ns.api.fetchNotifications(this.state.notifTab, this.state.user.uid);
+          if (this._listReqToken !== listToken) return;
           this.state.items = notifItems;
           this.state.hasMore = false;
           this.state.listSource = "web";
@@ -757,8 +770,9 @@
           this.refreshUnread();
           return;
         } else {
-          res = await ns.api.fetchFeed(this.state.category, targetPage, this.prefs.sourceMode, this.prefs.feedTimeSort || "reply");
+          res = await ns.api.fetchFeed(this.state.category, targetPage, this.prefs.sourceMode, this.prefs.feedTimeSort || "reply", bypassCache);
         }
+        if (this._listReqToken !== listToken) return;
 
         if (res.user && res.user.signedIn && !this.state.user.signedIn) {
           this.state.user = Object.assign({}, this.state.user, res.user);
@@ -791,6 +805,7 @@
           this.toast(err.message || "加载下一页失败", "error");
         }
       } finally {
+        if (this._listReqToken !== listToken) return;
         this.state.listLoading = false;
         this.state.listLoadingMore = false;
         if (append && this.state.view !== "notifications" && this.state.view !== "history") {
@@ -1497,7 +1512,20 @@
     }
 
     handlePointerOver(e) {
-      if (!ns.api || !ns.api.prefetchPost) return;
+      if (!ns.api) return;
+      const navBtn = e.target.closest(".nsc-nav-item[data-cat]");
+      if (navBtn && ns.api.prefetchFeed) {
+        const cat = navBtn.dataset.cat;
+        if (cat && cat !== this._lastPrefetchCat) {
+          if (this._catPrefetchTimer) clearTimeout(this._catPrefetchTimer);
+          this._catPrefetchTimer = setTimeout(() => {
+            this._lastPrefetchCat = cat;
+            ns.api.prefetchFeed(cat, 1, this.prefs.sourceMode, this.prefs.feedTimeSort || "reply");
+          }, 80);
+        }
+        return;
+      }
+      if (!ns.api.prefetchPost) return;
       const item = e.target.closest(".nsc-thread-item[data-id]");
       if (!item || item.dataset.notifKind === "message") return;
       const id = Number(item.dataset.id || 0);
@@ -1510,6 +1538,18 @@
     }
 
     handlePointerOut(e) {
+      const navBtn = e.target.closest(".nsc-nav-item[data-cat]");
+      if (navBtn) {
+        const rel = e.relatedTarget;
+        if (!rel || !navBtn.contains(rel)) {
+          if (this._catPrefetchTimer) {
+            clearTimeout(this._catPrefetchTimer);
+            this._catPrefetchTimer = null;
+          }
+          this._lastPrefetchCat = "";
+        }
+        return;
+      }
       const item = e.target.closest(".nsc-thread-item[data-id]");
       if (!item) return;
       const rel = e.relatedTarget;
@@ -2171,8 +2211,12 @@
         } else if (e.key.toLowerCase() === "r") {
           e.preventDefault();
           this.state.page = 1;
-          this.loadList(false);
-          if (this.state.rightMode === "post" && this.state.postId) this.loadPost(this.state.postId, 1, false);
+          if (ns.api.invalidateFeed) ns.api.invalidateFeed();
+          this.loadList(false, true);
+          if (this.state.rightMode === "post" && this.state.postId) {
+            if (ns.api.invalidatePost) ns.api.invalidatePost(this.state.postId);
+            this.loadPost(this.state.postId, 1, false);
+          }
         } else if (e.key.toLowerCase() === "j" || e.key.toLowerCase() === "k") {
           const items = (this.state.items || []).filter((it) => it && (it.id || it.postId));
           if (!items.length) return;
@@ -2727,7 +2771,8 @@
           break;
         case "refresh-list":
           this.state.page = 1;
-          this.loadList(false);
+          if (ns.api.invalidateFeed) ns.api.invalidateFeed();
+          this.loadList(false, true);
           break;
         case "toggle-source": {
           const order = ["auto", "web", "rss"];
@@ -2869,7 +2914,7 @@
         }
         case "open-tip-transfer": {
           const uid = Number(btn.dataset.uid || 0);
-          window.open(`${ns.BASE_URL}${uid ? `/space/${uid}` : "/credit"}`, "_blank", "noopener");
+          window.open(`${ns.BASE_URL}${uid ? `/space/${uid}?nsc_native=1` : "/credit"}`, "_blank", "noopener");
           break;
         }
         case "open-post": {
@@ -3244,7 +3289,7 @@
       } else if (act === "open-tip-transfer") {
         const uid = Number(btn.dataset.uid || 0);
         this.closePopover();
-        window.open(`${ns.BASE_URL}${uid ? `/space/${uid}` : "/credit"}`, "_blank", "noopener");
+        window.open(`${ns.BASE_URL}${uid ? `/space/${uid}?nsc_native=1` : "/credit"}`, "_blank", "noopener");
       } else if (act === "open-account-links") {
         this.closePopover();
         this.state.modal = { type: "account-links" };
@@ -5848,7 +5893,7 @@
                 <button type="button" class="nsc-btn ghost icon-only" data-modal-action="close">${I.close(15)}</button>
               </div>
               <div class="nsc-modal-body">
-                <div class="nsc-field-hint" style="margin:0 0 10px">点击下方卡片会在新标签直达 NodeSeek 官方对应设置页（工作台本身保留不动）。如需在工作台内直接保存简介，只需在原站保存时抓一次请求 URL 与 Payload 发我即可。</div>
+                <div class="nsc-field-hint" style="margin:0 0 10px">点击下方卡片会在新标签直达原站对应设置页（已自动放行原站界面，不会被工作台拦截）。</div>
                 <div class="nsc-acct-link-grid">
                   ${links.map((lk) => `<a class="nsc-acct-link-card" href="${esc(ns.BASE_URL + lk.path)}" target="_blank" rel="noopener noreferrer">
                     <strong>${esc(lk.title)}</strong>

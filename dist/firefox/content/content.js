@@ -3,9 +3,14 @@
   const ns = globalThis.NSCodex;
   const ROOT_ID = "ns-codex-workbench-host";
 
-  // Avoid interfering with Cloudflare challenges, sign-in, registration, or 2FA pages
+  // Avoid interfering with Cloudflare challenges, sign-in, registration, 2FA, or native settings/utility pages
   function isBypassPage() {
     const path = location.pathname.toLowerCase();
+    const hash = (location.hash || "").toLowerCase();
+    try {
+      const qs = new URLSearchParams(location.search || "");
+      if (qs.get("nsc_native") === "1") return true;
+    } catch (_) {}
     if (
       path.startsWith("/signin") ||
       path.startsWith("/register") ||
@@ -13,8 +18,22 @@
       path.startsWith("/verify") ||
       path.startsWith("/2fa") ||
       path.startsWith("/captcha") ||
-      path.startsWith("/jump")
+      path.startsWith("/jump") ||
+      path.startsWith("/setting") ||
+      path.startsWith("/credit") ||
+      path.startsWith("/new-discussion") ||
+      path.startsWith("/award") ||
+      path.startsWith("/progress") ||
+      path.startsWith("/rules") ||
+      path.startsWith("/faq") ||
+      path.startsWith("/terms") ||
+      path.startsWith("/privacy") ||
+      path.startsWith("/about") ||
+      path.startsWith("/reset-password")
     ) {
+      return true;
+    }
+    if (path.startsWith("/notification") && /^#\/?setting\b/.test(hash)) {
       return true;
     }
     const title = (document.title || "").toLowerCase();
@@ -203,6 +222,17 @@
       app.importBackup();
     }
   });
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("hashchange", () => {
+      if (isBypassPage()) {
+        if (app) unmountApp();
+        setNativeSuspended(false);
+      } else if (!app) {
+        boot();
+      }
+    });
+  }
 
   // If we have a sync boot hint saying enabled, mount early as soon as DOM is interactive (avoiding wait for slow resources)
   if (document.readyState === "loading") {

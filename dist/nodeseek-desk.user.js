@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NodeSeek Desk
 // @namespace    https://github.com/fengbule/nodeseek-desk
-// @version      2.10.3
+// @version      2.10.4
 // @description  NodeSeek Desk — 极简三栏工作台：新帖/新评排序、应用内直发私信与完整对话、定时屏蔽关键词、去 AFF 推广链接净化、NS 热榜与交易抽奖速览、多页筛选排序、搜索个人/UID、多图缩放灯箱、板块自定义排序、信任参考分、签名档开关、最近关闭恢复、出/收鸡模板、悬浮价值计算器、抽奖统计与跟踪、交易状态、投票卡片、NodeImage 自动传图、原站资料设置快捷中心与自动签到。
 // @author       fengbule
 // @license      MIT
@@ -467,7 +467,7 @@
   const ns = (__nsc_scope = __nsc_scope || {});
 
   ns.BASE_URL = "https://www.nodeseek.com";
-  ns.APP_VERSION = "2.10.3";
+  ns.APP_VERSION = "2.10.4";
   ns.RSS_URL = "https://rss.nodeseek.com/";
   ns.NODEIMAGE_UPLOAD_URL = "https://api.nodeimage.com/api/upload";
   ns.NODEIMAGE_APIKEY_URL = "https://api.nodeimage.com/api/user/api-key";
@@ -590,6 +590,37 @@
   const DRAFTS_KEY = "nsc_drafts_v1";
   const SEEN_WATCH_KEY = "nsc_watch_seen_v1";
   const BOOT_HINT_KEY = "nsc_boot_hint_v1";
+  const USER_HINT_KEY = "nsc_user_hint_v1";
+
+  ns.readUserHint = function () {
+    try {
+      if (typeof localStorage === "undefined") return null;
+      const raw = localStorage.getItem(USER_HINT_KEY);
+      if (!raw) return null;
+      const u = JSON.parse(raw);
+      return u && u.uid ? u : null;
+    } catch (_) {
+      return null;
+    }
+  };
+
+  ns.saveUserHint = function (user) {
+    try {
+      if (typeof localStorage === "undefined") return;
+      if (!user || !user.signedIn || !user.uid) return;
+      localStorage.setItem(
+        USER_HINT_KEY,
+        JSON.stringify({
+          signedIn: true,
+          uid: Number(user.uid),
+          username: String(user.username || ""),
+          avatar: String(user.avatar || ""),
+          rank: user.rank !== undefined ? user.rank : null,
+          coin: Number(user.coin || 0)
+        })
+      );
+    } catch (_) {}
+  };
 
   function writeBootHint(prefs) {
     try {
@@ -2363,12 +2394,48 @@
       return parsed;
     },
 
-    async fetchFeed(category = "all", page = 1, sourceMode = "auto", timeSort = "reply") {
+    _feedCache: new Map(),
+    _feedInflight: new Map(),
+
+    _feedKey(category = "all", page = 1, sourceMode = "auto", timeSort = "reply") {
+      return `${ns.normalizeCategory(category)}:${Math.max(1, Number(page) || 1)}:${sourceMode || "auto"}:${timeSort || "reply"}`;
+    },
+
+    seedFeedCache(category, page, sourceMode, timeSort, data) {
+      if (!data || !Array.isArray(data.items) || !data.items.length) return;
+      const key = this._feedKey(category, page, sourceMode, timeSort);
+      if (this._feedCache.size > 16) {
+        const first = this._feedCache.keys().next().value;
+        this._feedCache.delete(first);
+      }
+      this._feedCache.set(key, { at: Date.now(), data });
+    },
+
+    invalidateFeed() {
+      this._feedCache.clear();
+    },
+
+    prefetchFeed(category = "all", page = 1, sourceMode = "auto", timeSort = "reply") {
+      if (sourceMode === "rss") return;
+      const key = this._feedKey(category, page, sourceMode, timeSort);
+      const hit = this._feedCache.get(key);
+      if (hit && Date.now() - hit.at < 30000) return;
+      if (this._feedInflight.has(key)) return;
+      this.fetchFeed(category, page, sourceMode, timeSort, false).catch(() => {});
+    },
+
+    async fetchFeed(category = "all", page = 1, sourceMode = "auto", timeSort = "reply", bypassCache = false) {
       const cat = ns.normalizeCategory(category);
       if (sourceMode === "rss") {
         const rss = await this.fetchRSS();
         const items = cat === "all" ? rss.items : rss.items.filter((i) => i.category === cat);
         return { items, hasMore: false, source: "rss", user: null };
+      }
+      const key = this._feedKey(cat, page, sourceMode, timeSort);
+      if (!bypassCache) {
+        const hit = this._feedCache.get(key);
+        if (hit && Date.now() - hit.at < 30000) return hit.data;
+        if (this._feedInflight.has(key)) return await this._feedInflight.get(key);
       }
       const basePath =
         cat === "all"
@@ -2379,30 +2446,37 @@
           ? `/categories/${cat}`
           : `/categories/${cat}/page-${page}`;
       const path = timeSort === "post" ? `${basePath}?sortBy=postTime` : basePath;
-      try {
-        const doc = await fetchHTML(path);
-        const parsed = parseFeedDocument(doc, cat);
-        if (timeSort === "post" && Array.isArray(parsed.items) && parsed.items.length > 1) {
-          // Ensure newest-created posts appear first even if server ignores sortBy param
-          const pinned = parsed.items.filter((it) => it.isPinned);
-          const normal = parsed.items.filter((it) => !it.isPinned).sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
-          parsed.items = pinned.concat(normal);
+      const task = (async () => {
+        try {
+          const doc = await fetchHTML(path);
+          const parsed = parseFeedDocument(doc, cat);
+          if (timeSort === "post" && Array.isArray(parsed.items) && parsed.items.length > 1) {
+            // Ensure newest-created posts appear first even if server ignores sortBy param
+            const pinned = parsed.items.filter((it) => it.isPinned);
+            const normal = parsed.items.filter((it) => !it.isPinned).sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
+            parsed.items = pinned.concat(normal);
+          }
+          this.seedFeedCache(cat, page, sourceMode, timeSort, parsed);
+          return parsed;
+        } catch (err) {
+          if (sourceMode === "auto") {
+            const rss = await this.fetchRSS();
+            const items = cat === "all" ? rss.items : rss.items.filter((i) => i.category === cat);
+            return {
+              items,
+              hasMore: false,
+              source: "rss",
+              fallbackNotice: err.message || "网页端暂不可达，已切换至官方 RSS",
+              user: null
+            };
+          }
+          throw err;
+        } finally {
+          this._feedInflight.delete(key);
         }
-        return parsed;
-      } catch (err) {
-        if (sourceMode === "auto") {
-          const rss = await this.fetchRSS();
-          const items = cat === "all" ? rss.items : rss.items.filter((i) => i.category === cat);
-          return {
-            items,
-            hasMore: false,
-            source: "rss",
-            fallbackNotice: err.message || "网页端暂不可达，已切换至官方 RSS",
-            user: null
-          };
-        }
-        throw err;
-      }
+      })();
+      this._feedInflight.set(key, task);
+      return await task;
     },
 
     async fetchMultipleFeedPages(category = "all", startPage = 1, count = 3, sourceMode = "auto", timeSort = "reply") {
@@ -2523,7 +2597,7 @@
     prefetchPost(postID, page = 1) {
       const key = `${Number(postID)}:${Number(page) || 1}`;
       const hit = this._postCache.get(key);
-      if (hit && Date.now() - hit.at < 30000) return;
+      if (hit && Date.now() - hit.at < 60000) return;
       if (this._postInflight.has(key)) return;
       this.fetchPost(postID, page, false).catch(() => {});
     },
@@ -2539,7 +2613,7 @@
       const key = `${Number(postID)}:${Number(page) || 1}`;
       if (!bypassCache) {
         const hit = this._postCache.get(key);
-        if (hit && Date.now() - hit.at < 30000) return hit.data;
+        if (hit && Date.now() - hit.at < 60000) return hit.data;
         if (this._postInflight.has(key)) return await this._postInflight.get(key);
       }
 
@@ -2620,6 +2694,7 @@
         true
       );
       if (res.success === false) throw new Error(res.message || "发帖失败");
+      this.invalidateFeed();
       return res;
     },
 
@@ -7739,10 +7814,16 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
     }
 
     async init() {
+      // Paint cached user identity on frame 1 so sidebar never flashes logged-out
+      if (ns.readUserHint) {
+        const cachedU = ns.readUserHint();
+        if (cachedU) this.state.user = Object.assign({}, this.state.user, cachedU);
+      }
       try {
         const u = ns.api.extractUserFromDoc(document);
         if (u && u.signedIn) {
           this.state.user = Object.assign({}, this.state.user, u);
+          if (ns.saveUserHint) ns.saveUserHint(this.state.user);
           if (u.unViewedCount) {
             const c = u.unViewedCount;
             const r = Number(c.reply || 0), a = Number(c.atMe || 0), m = Number(c.message || 0);
@@ -7794,6 +7875,10 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
               this.state.listNotice = "";
               if (parsed.user && parsed.user.signedIn && !this.state.user.signedIn) {
                 this.state.user = Object.assign({}, this.state.user, parsed.user);
+                if (ns.saveUserHint) ns.saveUserHint(this.state.user);
+              }
+              if (ns.api.seedFeedCache) {
+                ns.api.seedFeedCache(this.state.category, this.state.page, this.prefs.sourceMode, this.prefs.feedTimeSort || "reply", parsed);
               }
               usedSSRFeed = true;
             }
@@ -7863,6 +7948,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       const info = await ns.api.fetchUserInfo(this.state.user.uid);
       if (info) {
         this.state.user = Object.assign({}, this.state.user, info, { signedIn: true });
+        if (ns.saveUserHint) ns.saveUserHint(this.state.user);
         this.renderSidebar();
       }
     }
@@ -7980,7 +8066,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       this.renderSidebar();
     }
 
-    async loadList(append = false) {
+    async loadList(append = false, bypassCache = false) {
       if (append) {
         if (this.state.listLoadingMore || !this.state.hasMore || this.state.listLoading) return;
         this.state.listLoadingMore = true;
@@ -7991,6 +8077,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         this.renderList(false);
       }
 
+      const listToken = (this._listReqToken = (this._listReqToken || 0) + 1);
       const targetPage = append ? this.state.page + 1 : this.state.page;
       let appendedItems = [];
       let appendFailed = false;
@@ -8014,6 +8101,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
           res = await ns.api.fetchCollections(targetPage);
         } else if (this.state.view === "notifications") {
           const notifItems = await ns.api.fetchNotifications(this.state.notifTab, this.state.user.uid);
+          if (this._listReqToken !== listToken) return;
           this.state.items = notifItems;
           this.state.hasMore = false;
           this.state.listSource = "web";
@@ -8023,8 +8111,9 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
           this.refreshUnread();
           return;
         } else {
-          res = await ns.api.fetchFeed(this.state.category, targetPage, this.prefs.sourceMode, this.prefs.feedTimeSort || "reply");
+          res = await ns.api.fetchFeed(this.state.category, targetPage, this.prefs.sourceMode, this.prefs.feedTimeSort || "reply", bypassCache);
         }
+        if (this._listReqToken !== listToken) return;
 
         if (res.user && res.user.signedIn && !this.state.user.signedIn) {
           this.state.user = Object.assign({}, this.state.user, res.user);
@@ -8057,6 +8146,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
           this.toast(err.message || "加载下一页失败", "error");
         }
       } finally {
+        if (this._listReqToken !== listToken) return;
         this.state.listLoading = false;
         this.state.listLoadingMore = false;
         if (append && this.state.view !== "notifications" && this.state.view !== "history") {
@@ -8763,7 +8853,20 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
     }
 
     handlePointerOver(e) {
-      if (!ns.api || !ns.api.prefetchPost) return;
+      if (!ns.api) return;
+      const navBtn = e.target.closest(".nsc-nav-item[data-cat]");
+      if (navBtn && ns.api.prefetchFeed) {
+        const cat = navBtn.dataset.cat;
+        if (cat && cat !== this._lastPrefetchCat) {
+          if (this._catPrefetchTimer) clearTimeout(this._catPrefetchTimer);
+          this._catPrefetchTimer = setTimeout(() => {
+            this._lastPrefetchCat = cat;
+            ns.api.prefetchFeed(cat, 1, this.prefs.sourceMode, this.prefs.feedTimeSort || "reply");
+          }, 80);
+        }
+        return;
+      }
+      if (!ns.api.prefetchPost) return;
       const item = e.target.closest(".nsc-thread-item[data-id]");
       if (!item || item.dataset.notifKind === "message") return;
       const id = Number(item.dataset.id || 0);
@@ -8776,6 +8879,18 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
     }
 
     handlePointerOut(e) {
+      const navBtn = e.target.closest(".nsc-nav-item[data-cat]");
+      if (navBtn) {
+        const rel = e.relatedTarget;
+        if (!rel || !navBtn.contains(rel)) {
+          if (this._catPrefetchTimer) {
+            clearTimeout(this._catPrefetchTimer);
+            this._catPrefetchTimer = null;
+          }
+          this._lastPrefetchCat = "";
+        }
+        return;
+      }
       const item = e.target.closest(".nsc-thread-item[data-id]");
       if (!item) return;
       const rel = e.relatedTarget;
@@ -9437,8 +9552,12 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         } else if (e.key.toLowerCase() === "r") {
           e.preventDefault();
           this.state.page = 1;
-          this.loadList(false);
-          if (this.state.rightMode === "post" && this.state.postId) this.loadPost(this.state.postId, 1, false);
+          if (ns.api.invalidateFeed) ns.api.invalidateFeed();
+          this.loadList(false, true);
+          if (this.state.rightMode === "post" && this.state.postId) {
+            if (ns.api.invalidatePost) ns.api.invalidatePost(this.state.postId);
+            this.loadPost(this.state.postId, 1, false);
+          }
         } else if (e.key.toLowerCase() === "j" || e.key.toLowerCase() === "k") {
           const items = (this.state.items || []).filter((it) => it && (it.id || it.postId));
           if (!items.length) return;
@@ -9993,7 +10112,8 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
           break;
         case "refresh-list":
           this.state.page = 1;
-          this.loadList(false);
+          if (ns.api.invalidateFeed) ns.api.invalidateFeed();
+          this.loadList(false, true);
           break;
         case "toggle-source": {
           const order = ["auto", "web", "rss"];
@@ -10135,7 +10255,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         }
         case "open-tip-transfer": {
           const uid = Number(btn.dataset.uid || 0);
-          window.open(`${ns.BASE_URL}${uid ? `/space/${uid}` : "/credit"}`, "_blank", "noopener");
+          window.open(`${ns.BASE_URL}${uid ? `/space/${uid}?nsc_native=1` : "/credit"}`, "_blank", "noopener");
           break;
         }
         case "open-post": {
@@ -10510,7 +10630,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       } else if (act === "open-tip-transfer") {
         const uid = Number(btn.dataset.uid || 0);
         this.closePopover();
-        window.open(`${ns.BASE_URL}${uid ? `/space/${uid}` : "/credit"}`, "_blank", "noopener");
+        window.open(`${ns.BASE_URL}${uid ? `/space/${uid}?nsc_native=1` : "/credit"}`, "_blank", "noopener");
       } else if (act === "open-account-links") {
         this.closePopover();
         this.state.modal = { type: "account-links" };
@@ -13114,7 +13234,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
                 <button type="button" class="nsc-btn ghost icon-only" data-modal-action="close">${I.close(15)}</button>
               </div>
               <div class="nsc-modal-body">
-                <div class="nsc-field-hint" style="margin:0 0 10px">点击下方卡片会在新标签直达 NodeSeek 官方对应设置页（工作台本身保留不动）。如需在工作台内直接保存简介，只需在原站保存时抓一次请求 URL 与 Payload 发我即可。</div>
+                <div class="nsc-field-hint" style="margin:0 0 10px">点击下方卡片会在新标签直达原站对应设置页（已自动放行原站界面，不会被工作台拦截）。</div>
                 <div class="nsc-acct-link-grid">
                   ${links.map((lk) => `<a class="nsc-acct-link-card" href="${esc(ns.BASE_URL + lk.path)}" target="_blank" rel="noopener noreferrer">
                     <strong>${esc(lk.title)}</strong>
@@ -15230,9 +15350,14 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
   const ns = __nsc_scope;
   const ROOT_ID = "ns-codex-workbench-host";
 
-  // Avoid interfering with Cloudflare challenges, sign-in, registration, or 2FA pages
+  // Avoid interfering with Cloudflare challenges, sign-in, registration, 2FA, or native settings/utility pages
   function isBypassPage() {
     const path = location.pathname.toLowerCase();
+    const hash = (location.hash || "").toLowerCase();
+    try {
+      const qs = new URLSearchParams(location.search || "");
+      if (qs.get("nsc_native") === "1") return true;
+    } catch (_) {}
     if (
       path.startsWith("/signin") ||
       path.startsWith("/register") ||
@@ -15240,8 +15365,22 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       path.startsWith("/verify") ||
       path.startsWith("/2fa") ||
       path.startsWith("/captcha") ||
-      path.startsWith("/jump")
+      path.startsWith("/jump") ||
+      path.startsWith("/setting") ||
+      path.startsWith("/credit") ||
+      path.startsWith("/new-discussion") ||
+      path.startsWith("/award") ||
+      path.startsWith("/progress") ||
+      path.startsWith("/rules") ||
+      path.startsWith("/faq") ||
+      path.startsWith("/terms") ||
+      path.startsWith("/privacy") ||
+      path.startsWith("/about") ||
+      path.startsWith("/reset-password")
     ) {
+      return true;
+    }
+    if (path.startsWith("/notification") && /^#\/?setting\b/.test(hash)) {
       return true;
     }
     const title = (document.title || "").toLowerCase();
@@ -15430,6 +15569,17 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       app.importBackup();
     }
   });
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("hashchange", () => {
+      if (isBypassPage()) {
+        if (app) unmountApp();
+        setNativeSuspended(false);
+      } else if (!app) {
+        boot();
+      }
+    });
+  }
 
   // If we have a sync boot hint saying enabled, mount early as soon as DOM is interactive (avoiding wait for slow resources)
   if (document.readyState === "loading") {

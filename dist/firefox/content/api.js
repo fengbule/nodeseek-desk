@@ -983,12 +983,48 @@
       return parsed;
     },
 
-    async fetchFeed(category = "all", page = 1, sourceMode = "auto", timeSort = "reply") {
+    _feedCache: new Map(),
+    _feedInflight: new Map(),
+
+    _feedKey(category = "all", page = 1, sourceMode = "auto", timeSort = "reply") {
+      return `${ns.normalizeCategory(category)}:${Math.max(1, Number(page) || 1)}:${sourceMode || "auto"}:${timeSort || "reply"}`;
+    },
+
+    seedFeedCache(category, page, sourceMode, timeSort, data) {
+      if (!data || !Array.isArray(data.items) || !data.items.length) return;
+      const key = this._feedKey(category, page, sourceMode, timeSort);
+      if (this._feedCache.size > 16) {
+        const first = this._feedCache.keys().next().value;
+        this._feedCache.delete(first);
+      }
+      this._feedCache.set(key, { at: Date.now(), data });
+    },
+
+    invalidateFeed() {
+      this._feedCache.clear();
+    },
+
+    prefetchFeed(category = "all", page = 1, sourceMode = "auto", timeSort = "reply") {
+      if (sourceMode === "rss") return;
+      const key = this._feedKey(category, page, sourceMode, timeSort);
+      const hit = this._feedCache.get(key);
+      if (hit && Date.now() - hit.at < 30000) return;
+      if (this._feedInflight.has(key)) return;
+      this.fetchFeed(category, page, sourceMode, timeSort, false).catch(() => {});
+    },
+
+    async fetchFeed(category = "all", page = 1, sourceMode = "auto", timeSort = "reply", bypassCache = false) {
       const cat = ns.normalizeCategory(category);
       if (sourceMode === "rss") {
         const rss = await this.fetchRSS();
         const items = cat === "all" ? rss.items : rss.items.filter((i) => i.category === cat);
         return { items, hasMore: false, source: "rss", user: null };
+      }
+      const key = this._feedKey(cat, page, sourceMode, timeSort);
+      if (!bypassCache) {
+        const hit = this._feedCache.get(key);
+        if (hit && Date.now() - hit.at < 30000) return hit.data;
+        if (this._feedInflight.has(key)) return await this._feedInflight.get(key);
       }
       const basePath =
         cat === "all"
@@ -999,30 +1035,37 @@
           ? `/categories/${cat}`
           : `/categories/${cat}/page-${page}`;
       const path = timeSort === "post" ? `${basePath}?sortBy=postTime` : basePath;
-      try {
-        const doc = await fetchHTML(path);
-        const parsed = parseFeedDocument(doc, cat);
-        if (timeSort === "post" && Array.isArray(parsed.items) && parsed.items.length > 1) {
-          // Ensure newest-created posts appear first even if server ignores sortBy param
-          const pinned = parsed.items.filter((it) => it.isPinned);
-          const normal = parsed.items.filter((it) => !it.isPinned).sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
-          parsed.items = pinned.concat(normal);
+      const task = (async () => {
+        try {
+          const doc = await fetchHTML(path);
+          const parsed = parseFeedDocument(doc, cat);
+          if (timeSort === "post" && Array.isArray(parsed.items) && parsed.items.length > 1) {
+            // Ensure newest-created posts appear first even if server ignores sortBy param
+            const pinned = parsed.items.filter((it) => it.isPinned);
+            const normal = parsed.items.filter((it) => !it.isPinned).sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
+            parsed.items = pinned.concat(normal);
+          }
+          this.seedFeedCache(cat, page, sourceMode, timeSort, parsed);
+          return parsed;
+        } catch (err) {
+          if (sourceMode === "auto") {
+            const rss = await this.fetchRSS();
+            const items = cat === "all" ? rss.items : rss.items.filter((i) => i.category === cat);
+            return {
+              items,
+              hasMore: false,
+              source: "rss",
+              fallbackNotice: err.message || "网页端暂不可达，已切换至官方 RSS",
+              user: null
+            };
+          }
+          throw err;
+        } finally {
+          this._feedInflight.delete(key);
         }
-        return parsed;
-      } catch (err) {
-        if (sourceMode === "auto") {
-          const rss = await this.fetchRSS();
-          const items = cat === "all" ? rss.items : rss.items.filter((i) => i.category === cat);
-          return {
-            items,
-            hasMore: false,
-            source: "rss",
-            fallbackNotice: err.message || "网页端暂不可达，已切换至官方 RSS",
-            user: null
-          };
-        }
-        throw err;
-      }
+      })();
+      this._feedInflight.set(key, task);
+      return await task;
     },
 
     async fetchMultipleFeedPages(category = "all", startPage = 1, count = 3, sourceMode = "auto", timeSort = "reply") {
@@ -1143,7 +1186,7 @@
     prefetchPost(postID, page = 1) {
       const key = `${Number(postID)}:${Number(page) || 1}`;
       const hit = this._postCache.get(key);
-      if (hit && Date.now() - hit.at < 30000) return;
+      if (hit && Date.now() - hit.at < 60000) return;
       if (this._postInflight.has(key)) return;
       this.fetchPost(postID, page, false).catch(() => {});
     },
@@ -1159,7 +1202,7 @@
       const key = `${Number(postID)}:${Number(page) || 1}`;
       if (!bypassCache) {
         const hit = this._postCache.get(key);
-        if (hit && Date.now() - hit.at < 30000) return hit.data;
+        if (hit && Date.now() - hit.at < 60000) return hit.data;
         if (this._postInflight.has(key)) return await this._postInflight.get(key);
       }
 
@@ -1240,6 +1283,7 @@
         true
       );
       if (res.success === false) throw new Error(res.message || "发帖失败");
+      this.invalidateFeed();
       return res;
     },
 
