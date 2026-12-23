@@ -1,6 +1,6 @@
 # NodeSeek Desk
 
-[![Version](https://img.shields.io/badge/version-2.10.4-10a37f?style=flat-square)](https://github.com/fengbule/nodeseek-desk)
+[![Version](https://img.shields.io/badge/version-2.10.5-10a37f?style=flat-square)](https://github.com/fengbule/nodeseek-desk)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
 [![Greasy Fork](https://img.shields.io/badge/Greasy%20Fork-安装脚本-670000?style=flat-square)](https://greasyfork.org/zh-CN/scripts/612031-nodeseek-desk)
 

@@ -5878,7 +5878,7 @@
 
       if (m.type === "account-links") {
         const links = [
-          { title: "个人资料 & 简介", desc: "编辑昵称展示、个人 Readme 简介", path: "/setting#profile" },
+          { title: "个人资料 & 简介", desc: "编辑头像、昵称展示、个人 Readme 简介", path: "/setting#introduction" },
           { title: "个性签名 & 联系", desc: "设置回帖签名档、Telegram 等联系方式", path: "/setting#signature" },
           { title: "偏好与默认排序", desc: "新帖/新评默认排序、阅读与显示偏好", path: "/setting#preference" },
           { title: "账号安全 & 2FA", desc: "密码、邮箱、登录记录与二步验证", path: "/setting#security" },

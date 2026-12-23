@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NodeSeek Desk
 // @namespace    https://github.com/fengbule/nodeseek-desk
-// @version      2.10.4
+// @version      2.10.5
 // @description  NodeSeek Desk — 极简三栏工作台：新帖/新评排序、应用内直发私信与完整对话、定时屏蔽关键词、去 AFF 推广链接净化、NS 热榜与交易抽奖速览、多页筛选排序、搜索个人/UID、多图缩放灯箱、板块自定义排序、信任参考分、签名档开关、最近关闭恢复、出/收鸡模板、悬浮价值计算器、抽奖统计与跟踪、交易状态、投票卡片、NodeImage 自动传图、原站资料设置快捷中心与自动签到。
 // @author       fengbule
 // @license      MIT
@@ -467,7 +467,7 @@
   const ns = (__nsc_scope = __nsc_scope || {});
 
   ns.BASE_URL = "https://www.nodeseek.com";
-  ns.APP_VERSION = "2.10.4";
+  ns.APP_VERSION = "2.10.5";
   ns.RSS_URL = "https://rss.nodeseek.com/";
   ns.NODEIMAGE_UPLOAD_URL = "https://api.nodeimage.com/api/upload";
   ns.NODEIMAGE_APIKEY_URL = "https://api.nodeimage.com/api/user/api-key";
@@ -13219,7 +13219,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
 
       if (m.type === "account-links") {
         const links = [
-          { title: "个人资料 & 简介", desc: "编辑昵称展示、个人 Readme 简介", path: "/setting#profile" },
+          { title: "个人资料 & 简介", desc: "编辑头像、昵称展示、个人 Readme 简介", path: "/setting#introduction" },
           { title: "个性签名 & 联系", desc: "设置回帖签名档、Telegram 等联系方式", path: "/setting#signature" },
           { title: "偏好与默认排序", desc: "新帖/新评默认排序、阅读与显示偏好", path: "/setting#preference" },
           { title: "账号安全 & 2FA", desc: "密码、邮箱、登录记录与二步验证", path: "/setting#security" },
