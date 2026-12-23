@@ -731,13 +731,25 @@ a { color: inherit; text-decoration: none; }
 }
 .nsc-author-trigger:hover { background: var(--bg-hover); }
 .nsc-op-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   font-family: var(--mono);
-  font-size: 9.5px;
-  font-weight: 600;
-  padding: 1px 5px;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid rgba(16, 163, 127, 0.34);
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+.nsc-msg.is-op-reply {
+  padding-left: 12px;
+  margin-left: -12px;
+  border-left: 2.5px solid var(--accent);
   border-radius: 4px;
-  background: var(--bg-active);
-  color: var(--fg-secondary);
 }
 .nsc-mention-me-badge {
   font-family: var(--mono);

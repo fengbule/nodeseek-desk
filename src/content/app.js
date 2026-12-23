@@ -784,7 +784,16 @@
         try {
           const next = await ns.api.fetchPost(postId, nextPage);
           const existFloors = new Set(this.state.post.comments.map((c) => c.floor));
-          const added = (next.comments || []).filter((c) => !existFloors.has(c.floor));
+          const opUidRef = Number(this.state.post.authorUID || 0);
+          const opNameRef = String(this.state.post.author || "").trim();
+          const added = (next.comments || [])
+            .filter((c) => !existFloors.has(c.floor))
+            .map((c) => {
+              if (!c.isOP && ((opUidRef > 0 && Number(c.authorUID) === opUidRef) || (opNameRef && opNameRef !== "坛友" && c.author === opNameRef))) {
+                return Object.assign({}, c, { isOP: true });
+              }
+              return c;
+            });
           this.state.post.comments = this.state.post.comments.concat(added);
           this.state.post.totalPages = Math.max(this.state.post.totalPages, next.totalPages || nextPage);
           this.state.postMaxLoadedPage = nextPage;
@@ -4956,7 +4965,12 @@
           }
           const friend = this.getFriend(c.authorUID, c.author);
           const isMyReply = this.state.user.signedIn && this.state.user.uid > 0 && Number(c.authorUID) === Number(this.state.user.uid);
-          return `<article class="nsc-msg" id="nsc-floor-${c.floor}">
+          const isOPFloor = Boolean(
+            c.isOP ||
+            (p.authorUID > 0 && Number(c.authorUID) === Number(p.authorUID)) ||
+            (p.author && p.author !== "坛友" && c.author === p.author)
+          );
+          return `<article class="nsc-msg ${isOPFloor ? "is-op-reply" : ""}" id="nsc-floor-${c.floor}">
             <div class="nsc-msg-head">
               <div class="nsc-msg-author">
                 <button type="button" class="nsc-author-trigger" data-action="open-user-popover" data-popover-trigger="user" data-uid="${c.authorUID || 0}" data-name="${esc(c.author)}" data-avatar="${esc(c.avatar || "")}">
@@ -4969,7 +4983,7 @@
                   ${renderLvBadge(null, c.authorUID)}
                 </button>
                 ${friend ? `<span class="nsc-friend-badge">${I.star(9)}${esc(friend.note)}</span>` : ""}
-                ${c.isOP ? '<span class="nsc-op-badge">OP</span>' : ""}
+                ${isOPFloor ? '<span class="nsc-op-badge" title="此楼为楼主本人的回复">楼主</span>' : ""}
                 <button type="button" class="nsc-floor-badge" data-action="copy-floor-link" data-floor="${c.floor}" title="点击复制 #${c.floor} 楼直链">#${c.floor}</button>
                 <span class="nsc-floor-badge" title="${esc(c.createdAt)}">${esc(c.timeShort || c.createdAt)}</span>
               </div>
@@ -5096,7 +5110,7 @@
                           ${renderLvBadge(null, p.authorUID)}
                         </button>
                         ${opFriend ? `<span class="nsc-friend-badge">${I.star(9)}${esc(opFriend.note)}</span>` : ""}
-                        <span class="nsc-op-badge">OP</span>
+                        <span class="nsc-op-badge" title="主楼作者">楼主</span>
                         <button type="button" class="nsc-floor-badge" data-action="copy-post-link" title="点击复制主楼链接">#0</button>
                         ${tradeStatusBtns}
                         ${luckyAnnounceBtn}

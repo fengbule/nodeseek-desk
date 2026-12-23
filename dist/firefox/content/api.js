@@ -292,6 +292,11 @@
       const body = opEl.querySelector("article.post-content, .post-content");
       contentHTML = ns.sanitizeElementToHTML(body);
     }
+    // Ensure OP author/uid stay populated on page 2+ (where opEl is absent)
+    if (postData && postData.op) {
+      if (!opUID) opUID = Number(postData.op.uid || postData.op.member_id || postData.op.id || 0);
+      if (!opAuthor) opAuthor = String(postData.op.name || postData.op.member_name || postData.op.username || "").trim();
+    }
 
     let opMarkdown = "";
     const commentIdByFloor = new Map();
@@ -876,6 +881,10 @@
         return `${lead}<a href="${escUrl}">${escUrl}</a>`;
       }
     );
+    // Preserve line breaks for plain-text DMs without HTML block tags
+    if (!/<(p|div|br|ul|ol|li|pre|blockquote)\b/i.test(prepared)) {
+      prepared = prepared.replace(/\r?\n/g, "<br>");
+    }
 
     const frag = ns.sanitizeHTMLToFragment(prepared);
     const box = document.createElement("div");
@@ -1349,14 +1358,18 @@
         const out = [];
         for (let idx = 0; idx < list.length; idx++) {
           const m = list[idx];
-          const senderID = Number(m.sender_id ?? m.senderId ?? m.from_member_id ?? 0);
-          const receiverID = Number(m.receiver_id ?? m.receiverId ?? m.to_member_id ?? 0);
+          const talkToObj = m && typeof m.talkTo === "object" && m.talkTo ? m.talkTo : null;
+          const senderID = Number(m.sender_id ?? m.senderId ?? m.from_member_id ?? m.from_uid ?? 0);
+          const receiverID = Number(m.receiver_id ?? m.receiverId ?? m.receiverUid ?? m.to_member_id ?? m.to_uid ?? 0);
+          const talkToUID = Number((talkToObj && (talkToObj.member_id || talkToObj.uid || talkToObj.id)) || 0);
           const isFromMe = meUID > 0 && senderID === Number(meUID);
-          const peerUID = isFromMe && receiverID > 0 ? receiverID : senderID;
-          const peerName = isFromMe ? (m.receiver_name || m.sender_name || "私信会话") : (m.sender_name || m.receiver_name || "私信会话");
+          const peerUID = talkToUID || (isFromMe ? receiverID : (senderID || receiverID));
+          const peerName =
+            (talkToObj && (talkToObj.member_name || talkToObj.name || talkToObj.username)) ||
+            (isFromMe ? (m.receiver_name || m.receiverName || m.to_name || "私信会话") : (m.sender_name || m.senderName || m.from_name || "私信会话"));
           const isSystem = peerUID === 5230 || /系统通知/.test(peerName);
           const rawId = Number(m.max_id ?? m.id ?? m.msg_id ?? m.notification_id ?? 0);
-          const dmInfo = formatDMContent(m.content || m.message || "");
+          const dmInfo = formatDMContent(m.content || m.message || m.msg || m.body || m.text || "");
           const entry = {
             id: rawId || idx + 1,
             rawId,
