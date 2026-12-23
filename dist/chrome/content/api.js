@@ -1129,6 +1129,17 @@
     _postCache: new Map(),
     _postInflight: new Map(),
 
+    seedPostCache(post, page = 1) {
+      if (!post || !post.id) return;
+      const key = `${Number(post.id)}:${Number(page) || 1}`;
+      if (this._postCache.size > 25) {
+        const first = this._postCache.keys().next().value;
+        this._postCache.delete(first);
+      }
+      this._postCache.set(key, { at: Date.now(), data: post });
+      warmPollsFromPost(post);
+    },
+
     prefetchPost(postID, page = 1) {
       const key = `${Number(postID)}:${Number(page) || 1}`;
       const hit = this._postCache.get(key);

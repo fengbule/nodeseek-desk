@@ -157,12 +157,15 @@
     setNativeSuspended(false);
   }
 
+  // Start reading prefs immediately at document-start in parallel with page parsing
+  const initialPrefsPromise = isBypassPage() ? null : ns.getPrefs().catch(() => null);
+
   async function boot() {
     if (isBypassPage()) {
       unmountApp();
       return;
     }
-    const prefs = await ns.getPrefs();
+    const prefs = (initialPrefsPromise ? await initialPrefsPromise : null) || (await ns.getPrefs());
     if (prefs.enabled) {
       mountApp(prefs);
     } else {

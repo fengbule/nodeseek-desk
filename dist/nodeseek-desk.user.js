@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NodeSeek Desk
 // @namespace    https://github.com/fengbule/nodeseek-desk
-// @version      2.10.2
+// @version      2.10.3
 // @description  NodeSeek Desk — 极简三栏工作台：新帖/新评排序、应用内直发私信与完整对话、定时屏蔽关键词、去 AFF 推广链接净化、NS 热榜与交易抽奖速览、多页筛选排序、搜索个人/UID、多图缩放灯箱、板块自定义排序、信任参考分、签名档开关、最近关闭恢复、出/收鸡模板、悬浮价值计算器、抽奖统计与跟踪、交易状态、投票卡片、NodeImage 自动传图、原站资料设置快捷中心与自动签到。
 // @author       fengbule
 // @license      MIT
@@ -467,7 +467,7 @@
   const ns = (__nsc_scope = __nsc_scope || {});
 
   ns.BASE_URL = "https://www.nodeseek.com";
-  ns.APP_VERSION = "2.10.2";
+  ns.APP_VERSION = "2.10.3";
   ns.RSS_URL = "https://rss.nodeseek.com/";
   ns.NODEIMAGE_UPLOAD_URL = "https://api.nodeimage.com/api/upload";
   ns.NODEIMAGE_APIKEY_URL = "https://api.nodeimage.com/api/user/api-key";
@@ -2508,6 +2508,17 @@
 
     _postCache: new Map(),
     _postInflight: new Map(),
+
+    seedPostCache(post, page = 1) {
+      if (!post || !post.id) return;
+      const key = `${Number(post.id)}:${Number(page) || 1}`;
+      if (this._postCache.size > 25) {
+        const first = this._postCache.keys().next().value;
+        this._postCache.delete(first);
+      }
+      this._postCache.set(key, { at: Date.now(), data: post });
+      warmPollsFromPost(post);
+    },
 
     prefetchPost(postID, page = 1) {
       const key = `${Number(postID)}:${Number(page) || 1}`;
@@ -7757,11 +7768,82 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         this.state.mobileDetail = true;
       }
 
+      let usedSSRFeed = false;
+      let usedSSRPost = false;
+      const canTrySSR = typeof document !== "undefined" && this.prefs.sourceMode !== "rss";
+
+      if (canTrySSR && this.state.view === "feed") {
+        const wantPostSort = (this.prefs.feedTimeSort || "reply") === "post";
+        const urlHasPostSort = typeof location !== "undefined" && /[?&]sortBy=postTime\b/i.test(location.search || "");
+        const hasSSRList = Boolean(
+          document.querySelector && document.querySelector("ul.post-list:not(.topic-carousel-panel) > li, .post-list-item")
+        );
+        if (hasSSRList && (!wantPostSort || urlHasPostSort) && ns.api.parseFeedDocument) {
+          try {
+            const parsed = ns.api.parseFeedDocument(document, this.state.category);
+            if (parsed && Array.isArray(parsed.items) && parsed.items.length > 0) {
+              if (wantPostSort && parsed.items.length > 1) {
+                const pinned = parsed.items.filter((it) => it.isPinned);
+                const normal = parsed.items.filter((it) => !it.isPinned).sort((a, b) => Number(b.id || 0) - Number(a.id || 0));
+                parsed.items = pinned.concat(normal);
+              }
+              this.state.items = parsed.items;
+              this.state.hasMore = Boolean(parsed.hasMore);
+              this.state.listSource = "web";
+              this.state.listLoading = false;
+              this.state.listNotice = "";
+              if (parsed.user && parsed.user.signedIn && !this.state.user.signedIn) {
+                this.state.user = Object.assign({}, this.state.user, parsed.user);
+              }
+              usedSSRFeed = true;
+            }
+          } catch (_) {}
+        }
+      }
+
+      if (canTrySSR && route.postId && ns.api.parsePostDocument) {
+        const hasSSRPost = Boolean(
+          document.querySelector && document.querySelector("h1.post-title, .nsk-post h1, article.post-content, .post-content")
+        );
+        if (hasSSRPost) {
+          try {
+            const parsedPost = ns.api.parsePostDocument(document, route.postId, route.postPage || 1);
+            if (parsedPost && (parsedPost.contentHTML || (parsedPost.comments && parsedPost.comments.length > 0))) {
+              if (parsedPost.user && parsedPost.user.signedIn && !this.state.user.signedIn) {
+                this.state.user = Object.assign({}, this.state.user, parsedPost.user);
+              }
+              this.state.post = parsedPost;
+              this.state.postMaxLoadedPage = parsedPost.page || route.postPage || 1;
+              this.state.postLoading = false;
+              this.state.postError = "";
+              markVisited(route.postId);
+              addHistory(parsedPost);
+              if (ns.api.seedPostCache) ns.api.seedPostCache(parsedPost, route.postPage || 1);
+              usedSSRPost = true;
+            }
+          } catch (_) {}
+        }
+      }
+
       this.render();
 
-      const tasks = [this.loadList(false)];
-      if (route.profileUid) tasks.push(this.openProfile(route.profileUid, `UID ${route.profileUid}`, "discussions", false));
-      else if (route.postId) tasks.push(this.loadPost(route.postId, route.postPage || 1, false));
+      const tasks = [];
+      if (!usedSSRFeed) tasks.push(this.loadList(false));
+      if (route.profileUid) {
+        tasks.push(this.openProfile(route.profileUid, `UID ${route.profileUid}`, "discussions", false));
+      } else if (route.postId && !usedSSRPost) {
+        tasks.push(this.loadPost(route.postId, route.postPage || 1, false));
+      } else if (usedSSRPost) {
+        this.hydrateLevelsForCurrentPost();
+        const ssrPostId = route.postId;
+        ns.getDraft(`reply:${ssrPostId}`).then((draft) => {
+          if (draft && Number(this.state.postId) === Number(ssrPostId) && !this.state.replyText) {
+            this.state.replyText = draft;
+            const ta = this.rootEl.querySelector("#nsc-reply-input");
+            if (ta && !ta.value) ta.value = draft;
+          }
+        }).catch(() => {});
+      }
       tasks.push(this.refreshUnread());
       tasks.push(this.refreshSelfProfile());
       await Promise.allSettled(tasks);
@@ -8110,10 +8192,23 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       this.renderList(true);
       this.renderDetail(false);
 
+      const reqToken = (this._postReqToken = (this._postReqToken || 0) + 1);
+      const draftPromise = ns.getDraft(`reply:${postId}`).catch(() => "");
+      const postPromise = ns.api.fetchPost(postId, page);
+      this.state.replyText = "";
+
+      draftPromise.then((draft) => {
+        if (this._postReqToken !== reqToken || Number(this.state.postId) !== Number(postId)) return;
+        if (draft && !this.state.replyText) {
+          this.state.replyText = draft;
+          const ta = this.rootEl.querySelector("#nsc-reply-input");
+          if (ta && !ta.value) ta.value = draft;
+        }
+      });
+
       try {
-        const draft = await ns.getDraft(`reply:${postId}`);
-        this.state.replyText = draft || "";
-        const post = await ns.api.fetchPost(postId, page);
+        const post = await postPromise;
+        if (this._postReqToken !== reqToken) return;
         if (post.user && post.user.signedIn && !this.state.user.signedIn) {
           this.state.user = Object.assign({}, this.state.user, post.user);
           this.renderSidebar();
@@ -8123,9 +8218,11 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
         this.state.postMaxLoadedPage = post.page || page;
         addHistory(post);
       } catch (err) {
+        if (this._postReqToken !== reqToken) return;
         this.state.post = null;
         this.state.postError = err.message || "加载帖子失败";
       } finally {
+        if (this._postReqToken !== reqToken) return;
         this.state.postLoading = false;
         this.renderDetail(false);
         this.hydrateLevelsForCurrentPost();
@@ -8618,7 +8715,20 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
 
     handlePointerDown(e) {
       const handle = e.target.closest(".nsc-resize-handle");
-      if (!handle) return;
+      if (!handle) {
+        // Start prefetching immediately on press-down (~80-120ms head start before click, zero sweep noise)
+        if (ns.api && ns.api.prefetchPost) {
+          const item = e.target.closest(".nsc-thread-item[data-id]");
+          if (item && item.dataset.notifKind !== "message") {
+            const id = Number(item.dataset.id || 0);
+            if (id) {
+              this._lastPrefetchId = id;
+              ns.api.prefetchPost(id, Number(item.dataset.page || 1));
+            }
+          }
+        }
+        return;
+      }
       e.preventDefault();
       const startX = e.clientX;
       const startW = Math.max(240, Math.min(500, Number(this.prefs.listWidth) || 320));
@@ -8662,7 +8772,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       this._prefetchTimer = setTimeout(() => {
         this._lastPrefetchId = id;
         ns.api.prefetchPost(id, Number(item.dataset.page || 1));
-      }, 150);
+      }, 65);
     }
 
     handlePointerOut(e) {
@@ -15274,12 +15384,15 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
     setNativeSuspended(false);
   }
 
+  // Start reading prefs immediately at document-start in parallel with page parsing
+  const initialPrefsPromise = isBypassPage() ? null : ns.getPrefs().catch(() => null);
+
   async function boot() {
     if (isBypassPage()) {
       unmountApp();
       return;
     }
-    const prefs = await ns.getPrefs();
+    const prefs = (initialPrefsPromise ? await initialPrefsPromise : null) || (await ns.getPrefs());
     if (prefs.enabled) {
       mountApp(prefs);
     } else {
