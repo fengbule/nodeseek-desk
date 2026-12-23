@@ -849,26 +849,34 @@
     return { title: newTitle, content: `${String(body || "").trim()}${block}` };
   }
 
+  let _luckyCache = null;
+
   function getLuckyRecords() {
+    if (_luckyCache !== null) return _luckyCache;
     const arr = readLS(STORAGE_KEYS.luckyRecords, []);
-    return Array.isArray(arr) ? arr : [];
+    _luckyCache = Array.isArray(arr) ? arr : [];
+    return _luckyCache;
+  }
+
+  function saveLuckyRecords(list) {
+    _luckyCache = Array.isArray(list) ? list : [];
+    writeLS(STORAGE_KEYS.luckyRecords, _luckyCache);
   }
 
   function upsertLuckyRecord(rec) {
     if (!rec || !rec.postId) return;
-    const list = getLuckyRecords();
+    const list = getLuckyRecords().slice();
     const pid = Number(rec.postId);
     const idx = list.findIndex((r) => Number(r.postId) === pid && r.role === rec.role);
     const merged = Object.assign({ createdAt: Date.now(), viewed: false, announced: false }, idx >= 0 ? list[idx] : {}, rec, { postId: pid });
     if (idx >= 0) list[idx] = merged;
     else list.unshift(merged);
-    writeLS(STORAGE_KEYS.luckyRecords, list.slice(0, 80));
+    saveLuckyRecords(list.slice(0, 80));
   }
 
   function removeLuckyRecord(postId, role) {
     const pid = Number(postId);
-    const list = getLuckyRecords().filter((r) => !(Number(r.postId) === pid && (!role || r.role === role)));
-    writeLS(STORAGE_KEYS.luckyRecords, list);
+    saveLuckyRecords(getLuckyRecords().filter((r) => !(Number(r.postId) === pid && (!role || r.role === role))));
   }
 
   function markLuckyViewed(postId) {
@@ -881,7 +889,7 @@
         changed = true;
       }
     });
-    if (changed) writeLS(STORAGE_KEYS.luckyRecords, list);
+    if (changed) saveLuckyRecords(list);
   }
 
   function getLuckyBadgeCount() {
@@ -896,12 +904,12 @@
   function setLuckyResult(postId, role, patch = {}) {
     const pid = Number(postId);
     if (!pid) return;
-    const list = getLuckyRecords();
+    const list = getLuckyRecords().slice();
     const idx = list.findIndex((r) => Number(r.postId) === pid && (!role || r.role === role));
     if (idx < 0) return;
     list[idx] = Object.assign({}, list[idx], patch);
     if (patch.result) list[idx].viewed = true;
-    writeLS(STORAGE_KEYS.luckyRecords, list);
+    saveLuckyRecords(list);
   }
 
   function clearFinishedLucky(role = "") {
@@ -912,7 +920,7 @@
       const isPartDone = r.role !== "host" && (r.result === "lost" || r.result === "won" || (r.time > 0 && now > r.time + 7 * 86400000 && r.viewed));
       return !(isHostDone || isPartDone);
     });
-    writeLS(STORAGE_KEYS.luckyRecords, list);
+    saveLuckyRecords(list);
   }
 
   function getLuckyStats(records = null, now = Date.now()) {
@@ -950,10 +958,14 @@
     return diff > 0 ? `还剩 ${span}` : `已开奖 ${span}前`;
   }
 
-  // My Replies tracker
+  // My Replies tracker (in-memory cached to avoid per-row JSON.parse during list renders)
+  let _repliedMapCache = null;
+
   function getRepliedMap() {
+    if (_repliedMapCache !== null) return _repliedMapCache;
     const obj = readLS(STORAGE_KEYS.repliedPosts, {});
-    return obj && typeof obj === "object" ? obj : {};
+    _repliedMapCache = obj && typeof obj === "object" ? obj : {};
+    return _repliedMapCache;
   }
 
   function recordMyReply(postId, floor = 0) {
@@ -974,6 +986,7 @@
       keys.sort((a, b) => (map[a].at || 0) - (map[b].at || 0));
       keys.slice(0, keys.length - 200).forEach((k) => delete map[k]);
     }
+    _repliedMapCache = map;
     writeLS(STORAGE_KEYS.repliedPosts, map);
   }
 

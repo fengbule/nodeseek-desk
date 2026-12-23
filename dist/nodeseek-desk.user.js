@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         NodeSeek Desk
 // @namespace    https://github.com/fengbule/nodeseek-desk
-// @version      2.10.1
+// @version      2.10.2
 // @description  NodeSeek Desk — 极简三栏工作台：新帖/新评排序、应用内直发私信与完整对话、定时屏蔽关键词、去 AFF 推广链接净化、NS 热榜与交易抽奖速览、多页筛选排序、搜索个人/UID、多图缩放灯箱、板块自定义排序、信任参考分、签名档开关、最近关闭恢复、出/收鸡模板、悬浮价值计算器、抽奖统计与跟踪、交易状态、投票卡片、NodeImage 自动传图、原站资料设置快捷中心与自动签到。
 // @author       fengbule
 // @license      MIT
@@ -467,7 +467,7 @@
   const ns = (__nsc_scope = __nsc_scope || {});
 
   ns.BASE_URL = "https://www.nodeseek.com";
-  ns.APP_VERSION = "2.10.1";
+  ns.APP_VERSION = "2.10.2";
   ns.RSS_URL = "https://rss.nodeseek.com/";
   ns.NODEIMAGE_UPLOAD_URL = "https://api.nodeimage.com/api/upload";
   ns.NODEIMAGE_APIKEY_URL = "https://api.nodeimage.com/api/user/api-key";
@@ -3966,26 +3966,34 @@
     return { title: newTitle, content: `${String(body || "").trim()}${block}` };
   }
 
+  let _luckyCache = null;
+
   function getLuckyRecords() {
+    if (_luckyCache !== null) return _luckyCache;
     const arr = readLS(STORAGE_KEYS.luckyRecords, []);
-    return Array.isArray(arr) ? arr : [];
+    _luckyCache = Array.isArray(arr) ? arr : [];
+    return _luckyCache;
+  }
+
+  function saveLuckyRecords(list) {
+    _luckyCache = Array.isArray(list) ? list : [];
+    writeLS(STORAGE_KEYS.luckyRecords, _luckyCache);
   }
 
   function upsertLuckyRecord(rec) {
     if (!rec || !rec.postId) return;
-    const list = getLuckyRecords();
+    const list = getLuckyRecords().slice();
     const pid = Number(rec.postId);
     const idx = list.findIndex((r) => Number(r.postId) === pid && r.role === rec.role);
     const merged = Object.assign({ createdAt: Date.now(), viewed: false, announced: false }, idx >= 0 ? list[idx] : {}, rec, { postId: pid });
     if (idx >= 0) list[idx] = merged;
     else list.unshift(merged);
-    writeLS(STORAGE_KEYS.luckyRecords, list.slice(0, 80));
+    saveLuckyRecords(list.slice(0, 80));
   }
 
   function removeLuckyRecord(postId, role) {
     const pid = Number(postId);
-    const list = getLuckyRecords().filter((r) => !(Number(r.postId) === pid && (!role || r.role === role)));
-    writeLS(STORAGE_KEYS.luckyRecords, list);
+    saveLuckyRecords(getLuckyRecords().filter((r) => !(Number(r.postId) === pid && (!role || r.role === role))));
   }
 
   function markLuckyViewed(postId) {
@@ -3998,7 +4006,7 @@
         changed = true;
       }
     });
-    if (changed) writeLS(STORAGE_KEYS.luckyRecords, list);
+    if (changed) saveLuckyRecords(list);
   }
 
   function getLuckyBadgeCount() {
@@ -4013,12 +4021,12 @@
   function setLuckyResult(postId, role, patch = {}) {
     const pid = Number(postId);
     if (!pid) return;
-    const list = getLuckyRecords();
+    const list = getLuckyRecords().slice();
     const idx = list.findIndex((r) => Number(r.postId) === pid && (!role || r.role === role));
     if (idx < 0) return;
     list[idx] = Object.assign({}, list[idx], patch);
     if (patch.result) list[idx].viewed = true;
-    writeLS(STORAGE_KEYS.luckyRecords, list);
+    saveLuckyRecords(list);
   }
 
   function clearFinishedLucky(role = "") {
@@ -4029,7 +4037,7 @@
       const isPartDone = r.role !== "host" && (r.result === "lost" || r.result === "won" || (r.time > 0 && now > r.time + 7 * 86400000 && r.viewed));
       return !(isHostDone || isPartDone);
     });
-    writeLS(STORAGE_KEYS.luckyRecords, list);
+    saveLuckyRecords(list);
   }
 
   function getLuckyStats(records = null, now = Date.now()) {
@@ -4067,10 +4075,14 @@
     return diff > 0 ? `还剩 ${span}` : `已开奖 ${span}前`;
   }
 
-  // My Replies tracker
+  // My Replies tracker (in-memory cached to avoid per-row JSON.parse during list renders)
+  let _repliedMapCache = null;
+
   function getRepliedMap() {
+    if (_repliedMapCache !== null) return _repliedMapCache;
     const obj = readLS(STORAGE_KEYS.repliedPosts, {});
-    return obj && typeof obj === "object" ? obj : {};
+    _repliedMapCache = obj && typeof obj === "object" ? obj : {};
+    return _repliedMapCache;
   }
 
   function recordMyReply(postId, floor = 0) {
@@ -4091,6 +4103,7 @@
       keys.sort((a, b) => (map[a].at || 0) - (map[b].at || 0));
       keys.slice(0, keys.length - 200).forEach((k) => delete map[k]);
     }
+    _repliedMapCache = map;
     writeLS(STORAGE_KEYS.repliedPosts, map);
   }
 
@@ -7265,18 +7278,37 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
     } catch (_) {}
   }
 
+  let _visitedSetCache = null;
+  let _visitedArrCache = null;
+
   function getVisitedSet() {
+    if (_visitedSetCache !== null) return _visitedSetCache;
     const arr = readJSONLocal(VISITED_KEY, []);
-    return new Set(Array.isArray(arr) ? arr.map(String) : []);
+    _visitedArrCache = Array.isArray(arr) ? arr : [];
+    _visitedSetCache = new Set(_visitedArrCache.map(String));
+    return _visitedSetCache;
   }
 
   function markVisited(postId) {
     if (!postId) return;
     const key = `post:${postId}`;
-    const arr = readJSONLocal(VISITED_KEY, []);
-    const list = Array.isArray(arr) ? arr.filter((x) => x !== key && x !== String(postId)) : [];
+    const set = getVisitedSet();
+    if (!Array.isArray(_visitedArrCache)) _visitedArrCache = [];
+    const list = _visitedArrCache.filter((x) => x !== key && x !== String(postId));
     list.push(key);
-    writeJSONLocal(VISITED_KEY, list.slice(-4000));
+    if (list.length > 4000) list.splice(0, list.length - 4000);
+    _visitedArrCache = list;
+    if (set.size > 4050) {
+      _visitedSetCache = new Set(list.map(String));
+    } else {
+      set.add(key);
+    }
+    writeJSONLocal(VISITED_KEY, list);
+  }
+
+  function invalidateVisitedCache() {
+    _visitedSetCache = null;
+    _visitedArrCache = null;
   }
 
   function addHistory(post) {
@@ -7673,13 +7705,23 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
           return `${hitTemp.kw} · ${ns.extras.formatRemainingTime(hitTemp.expiresAt)}`;
         }
       }
-      const mutes = parseKeywords(this.prefs.muteKeywords);
+      const rawMute = this.prefs.muteKeywords || "";
+      if (this._muteKwRaw !== rawMute) {
+        this._muteKwRaw = rawMute;
+        this._muteKwArr = parseKeywords(rawMute);
+      }
+      const mutes = this._muteKwArr || [];
       if (!mutes.length) return "";
       return mutes.find((kw) => hay.includes(kw)) || "";
     }
 
     isHighlighted(item) {
-      const kws = parseKeywords(this.prefs.highlightKeywords);
+      const rawHL = this.prefs.highlightKeywords || "";
+      if (this._hlKwRaw !== rawHL) {
+        this._hlKwRaw = rawHL;
+        this._hlKwArr = parseKeywords(rawHL);
+      }
+      const kws = this._hlKwArr || [];
       if (!kws.length) return false;
       const title = String(item.title || "").toLowerCase();
       return kws.some((kw) => title.includes(kw));
@@ -7728,6 +7770,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       this.maybeAutoCheckin();
 
       this._unreadTimer = setInterval(() => {
+        if (typeof document !== "undefined" && document.hidden) return;
         this.refreshUnread();
         this.maybeAutoCheckin();
       }, 90000);
@@ -8145,21 +8188,39 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
 
     async hydrateLevelsForCurrentPost() {
       if (!this.state.post) return;
+      const pid = Number(this.state.post.id || 0);
+      const token = (this._lvHydrateToken = (this._lvHydrateToken || 0) + 1);
       const uids = new Set();
       if (this.state.post.authorUID) uids.add(this.state.post.authorUID);
       for (const c of this.state.post.comments || []) {
         if (c.authorUID) uids.add(c.authorUID);
       }
-      const list = Array.from(uids).slice(0, 14);
+      const applyBadge = (uid, rank) => {
+        this.shadow.querySelectorAll(`[data-uid-lv="${uid}"]`).forEach((el) => {
+          el.textContent = `Lv${rank}`;
+          el.className = lvBadgeClass(rank);
+          el.style.display = "inline-flex";
+        });
+      };
+      // Pass 1: apply cached user ranks instantaneously (0 network cost)
+      const toFetch = [];
+      for (const uid of uids) {
+        const hit = ns.api._userCache && ns.api._userCache.get(Number(uid));
+        if (hit && Date.now() - hit.at < 300000 && hit.data) {
+          applyBadge(uid, hit.data.rank);
+        } else {
+          toFetch.push(uid);
+        }
+      }
+      // Pass 2: cap uncached lookups to 8 per post & abort if user switched posts
+      const limited = toFetch.slice(0, 8);
+      if (!limited.length) return;
       await Promise.allSettled(
-        list.map(async (uid) => {
+        limited.map(async (uid) => {
+          if (this._lvHydrateToken !== token || !this.state.post || Number(this.state.post.id) !== pid) return;
           const info = await ns.api.fetchUserInfo(uid);
-          if (!info) return;
-          this.shadow.querySelectorAll(`[data-uid-lv="${uid}"]`).forEach((el) => {
-            el.textContent = `Lv${info.rank}`;
-            el.className = lvBadgeClass(info.rank);
-            el.style.display = "inline-flex";
-          });
+          if (!info || this._lvHydrateToken !== token || !this.state.post || Number(this.state.post.id) !== pid) return;
+          applyBadge(uid, info.rank);
         })
       );
     }
@@ -8289,7 +8350,10 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
             }
             const next = await ns.savePrefs(parsed.prefs);
             const ls = parsed.localStorage || {};
-            if (ls.nsx_visited_posts) writeJSONLocal(VISITED_KEY, ls.nsx_visited_posts);
+            if (ls.nsx_visited_posts) {
+              writeJSONLocal(VISITED_KEY, ls.nsx_visited_posts);
+              invalidateVisitedCache();
+            }
             if (ls.nsx_browsing_history) writeJSONLocal(HISTORY_KEY, ls.nsx_browsing_history);
             if (ls.nodeseek_quick_reply) writeJSONLocal(QUICK_REPLY_KEY, ls.nodeseek_quick_reply);
             if (ls.nsc_custom_stickers_v1) writeJSONLocal("nsc_custom_stickers_v1", ls.nsc_custom_stickers_v1);
@@ -8598,7 +8662,7 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       this._prefetchTimer = setTimeout(() => {
         this._lastPrefetchId = id;
         ns.api.prefetchPost(id, Number(item.dataset.page || 1));
-      }, 50);
+      }, 150);
     }
 
     handlePointerOut(e) {
@@ -12417,7 +12481,18 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
       if (preserveScroll) {
         const nextScroller = el.querySelector(".nsc-detail-scroll");
         if (nextScroller) nextScroller.scrollTop = savedTop;
-        this.hydrateLevelsForCurrentPost();
+        // Apply cached user levels instantaneously without firing redundant fetches on scroll-preserved re-renders
+        if (ns.api._userCache && this.state.post) {
+          this.shadow.querySelectorAll("[data-uid-lv]").forEach((badge) => {
+            const uid = Number(badge.dataset.uidLv || 0);
+            const hit = uid && ns.api._userCache.get(uid);
+            if (hit && hit.data) {
+              badge.textContent = `Lv${hit.data.rank}`;
+              badge.className = lvBadgeClass(hit.data.rank);
+              badge.style.display = "inline-flex";
+            }
+          });
+        }
       }
     }
 

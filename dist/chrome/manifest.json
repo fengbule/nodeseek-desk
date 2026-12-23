@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "NodeSeek Desk",
-  "version": "2.10.1",
+  "version": "2.10.2",
   "description": "NodeSeek Desk — 将 NodeSeek 升级为极简三栏工作台，仅在 nodeseek.com 生效，支持一键切回原站。",
   "icons": {
     "16": "icons/icon16.png",

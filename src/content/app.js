@@ -23,18 +23,37 @@
     } catch (_) {}
   }
 
+  let _visitedSetCache = null;
+  let _visitedArrCache = null;
+
   function getVisitedSet() {
+    if (_visitedSetCache !== null) return _visitedSetCache;
     const arr = readJSONLocal(VISITED_KEY, []);
-    return new Set(Array.isArray(arr) ? arr.map(String) : []);
+    _visitedArrCache = Array.isArray(arr) ? arr : [];
+    _visitedSetCache = new Set(_visitedArrCache.map(String));
+    return _visitedSetCache;
   }
 
   function markVisited(postId) {
     if (!postId) return;
     const key = `post:${postId}`;
-    const arr = readJSONLocal(VISITED_KEY, []);
-    const list = Array.isArray(arr) ? arr.filter((x) => x !== key && x !== String(postId)) : [];
+    const set = getVisitedSet();
+    if (!Array.isArray(_visitedArrCache)) _visitedArrCache = [];
+    const list = _visitedArrCache.filter((x) => x !== key && x !== String(postId));
     list.push(key);
-    writeJSONLocal(VISITED_KEY, list.slice(-4000));
+    if (list.length > 4000) list.splice(0, list.length - 4000);
+    _visitedArrCache = list;
+    if (set.size > 4050) {
+      _visitedSetCache = new Set(list.map(String));
+    } else {
+      set.add(key);
+    }
+    writeJSONLocal(VISITED_KEY, list);
+  }
+
+  function invalidateVisitedCache() {
+    _visitedSetCache = null;
+    _visitedArrCache = null;
   }
 
   function addHistory(post) {
@@ -431,13 +450,23 @@
           return `${hitTemp.kw} · ${ns.extras.formatRemainingTime(hitTemp.expiresAt)}`;
         }
       }
-      const mutes = parseKeywords(this.prefs.muteKeywords);
+      const rawMute = this.prefs.muteKeywords || "";
+      if (this._muteKwRaw !== rawMute) {
+        this._muteKwRaw = rawMute;
+        this._muteKwArr = parseKeywords(rawMute);
+      }
+      const mutes = this._muteKwArr || [];
       if (!mutes.length) return "";
       return mutes.find((kw) => hay.includes(kw)) || "";
     }
 
     isHighlighted(item) {
-      const kws = parseKeywords(this.prefs.highlightKeywords);
+      const rawHL = this.prefs.highlightKeywords || "";
+      if (this._hlKwRaw !== rawHL) {
+        this._hlKwRaw = rawHL;
+        this._hlKwArr = parseKeywords(rawHL);
+      }
+      const kws = this._hlKwArr || [];
       if (!kws.length) return false;
       const title = String(item.title || "").toLowerCase();
       return kws.some((kw) => title.includes(kw));
@@ -486,6 +515,7 @@
       this.maybeAutoCheckin();
 
       this._unreadTimer = setInterval(() => {
+        if (typeof document !== "undefined" && document.hidden) return;
         this.refreshUnread();
         this.maybeAutoCheckin();
       }, 90000);
@@ -903,21 +933,39 @@
 
     async hydrateLevelsForCurrentPost() {
       if (!this.state.post) return;
+      const pid = Number(this.state.post.id || 0);
+      const token = (this._lvHydrateToken = (this._lvHydrateToken || 0) + 1);
       const uids = new Set();
       if (this.state.post.authorUID) uids.add(this.state.post.authorUID);
       for (const c of this.state.post.comments || []) {
         if (c.authorUID) uids.add(c.authorUID);
       }
-      const list = Array.from(uids).slice(0, 14);
+      const applyBadge = (uid, rank) => {
+        this.shadow.querySelectorAll(`[data-uid-lv="${uid}"]`).forEach((el) => {
+          el.textContent = `Lv${rank}`;
+          el.className = lvBadgeClass(rank);
+          el.style.display = "inline-flex";
+        });
+      };
+      // Pass 1: apply cached user ranks instantaneously (0 network cost)
+      const toFetch = [];
+      for (const uid of uids) {
+        const hit = ns.api._userCache && ns.api._userCache.get(Number(uid));
+        if (hit && Date.now() - hit.at < 300000 && hit.data) {
+          applyBadge(uid, hit.data.rank);
+        } else {
+          toFetch.push(uid);
+        }
+      }
+      // Pass 2: cap uncached lookups to 8 per post & abort if user switched posts
+      const limited = toFetch.slice(0, 8);
+      if (!limited.length) return;
       await Promise.allSettled(
-        list.map(async (uid) => {
+        limited.map(async (uid) => {
+          if (this._lvHydrateToken !== token || !this.state.post || Number(this.state.post.id) !== pid) return;
           const info = await ns.api.fetchUserInfo(uid);
-          if (!info) return;
-          this.shadow.querySelectorAll(`[data-uid-lv="${uid}"]`).forEach((el) => {
-            el.textContent = `Lv${info.rank}`;
-            el.className = lvBadgeClass(info.rank);
-            el.style.display = "inline-flex";
-          });
+          if (!info || this._lvHydrateToken !== token || !this.state.post || Number(this.state.post.id) !== pid) return;
+          applyBadge(uid, info.rank);
         })
       );
     }
@@ -1047,7 +1095,10 @@
             }
             const next = await ns.savePrefs(parsed.prefs);
             const ls = parsed.localStorage || {};
-            if (ls.nsx_visited_posts) writeJSONLocal(VISITED_KEY, ls.nsx_visited_posts);
+            if (ls.nsx_visited_posts) {
+              writeJSONLocal(VISITED_KEY, ls.nsx_visited_posts);
+              invalidateVisitedCache();
+            }
             if (ls.nsx_browsing_history) writeJSONLocal(HISTORY_KEY, ls.nsx_browsing_history);
             if (ls.nodeseek_quick_reply) writeJSONLocal(QUICK_REPLY_KEY, ls.nodeseek_quick_reply);
             if (ls.nsc_custom_stickers_v1) writeJSONLocal("nsc_custom_stickers_v1", ls.nsc_custom_stickers_v1);
@@ -1356,7 +1407,7 @@
       this._prefetchTimer = setTimeout(() => {
         this._lastPrefetchId = id;
         ns.api.prefetchPost(id, Number(item.dataset.page || 1));
-      }, 50);
+      }, 150);
     }
 
     handlePointerOut(e) {
@@ -5175,7 +5226,18 @@
       if (preserveScroll) {
         const nextScroller = el.querySelector(".nsc-detail-scroll");
         if (nextScroller) nextScroller.scrollTop = savedTop;
-        this.hydrateLevelsForCurrentPost();
+        // Apply cached user levels instantaneously without firing redundant fetches on scroll-preserved re-renders
+        if (ns.api._userCache && this.state.post) {
+          this.shadow.querySelectorAll("[data-uid-lv]").forEach((badge) => {
+            const uid = Number(badge.dataset.uidLv || 0);
+            const hit = uid && ns.api._userCache.get(uid);
+            if (hit && hit.data) {
+              badge.textContent = `Lv${hit.data.rank}`;
+              badge.className = lvBadgeClass(hit.data.rank);
+              badge.style.display = "inline-flex";
+            }
+          });
+        }
       }
     }
 
