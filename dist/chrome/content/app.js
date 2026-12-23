@@ -2130,6 +2130,27 @@
         this.handleSendDMReply();
         return;
       }
+      if (active && active.id === "nsc-lk-import-inp" && e.key === "Enter") {
+        e.preventDefault();
+        const addBtn = this.modalHost.querySelector('[data-modal-action="lucky-import-manual"]');
+        if (addBtn) addBtn.click();
+        return;
+      }
+      if (active && active.id === "nsc-lk-note-inp") {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          const saveBtn = this.modalHost.querySelector('[data-modal-action="lucky-save-note"]');
+          if (saveBtn) saveBtn.click();
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          const cancelBtn = this.modalHost.querySelector('[data-modal-action="lucky-cancel-note"]');
+          if (cancelBtn) cancelBtn.click();
+          return;
+        }
+      }
 
       if ((e.ctrlKey || e.metaKey) && isMdEditor) {
         const lk = e.key.toLowerCase();
@@ -5230,16 +5251,18 @@
             repliedInThisPost = true;
           }
         }
-        if (luckyDraw && luckyDraw.postId === Number(p.id) && this.prefs.enableLuckyTools !== false) {
+          if (luckyDraw && luckyDraw.postId === Number(p.id) && this.prefs.enableLuckyTools !== false) {
           if (isAuthor) {
             tt.upsertLuckyRecord({
               postId: p.id, title: p.title, role: "host",
+              rawUrl: luckyDraw.rawUrl || "",
               time: luckyDraw.time, count: luckyDraw.count, start: luckyDraw.start, dedupe: luckyDraw.dedupe,
               announced: isLuckyAnnounced
             });
           } else if (repliedInThisPost) {
             tt.upsertLuckyRecord({
               postId: p.id, title: p.title, role: "participant",
+              rawUrl: luckyDraw.rawUrl || "",
               time: luckyDraw.time, count: luckyDraw.count, start: luckyDraw.start, dedupe: luckyDraw.dedupe
             });
           }
@@ -7448,19 +7471,19 @@
 
       // Lucky tracker actions
       if (m && m.type === "lucky-tracker") {
-        if (act === "lucky-tab") { m.tab = btn.dataset.tab || "host"; m.filter = "all"; this.renderModal(); return true; }
-        if (act === "lucky-filter") { m.filter = btn.dataset.filter || "all"; this.renderModal(); return true; }
+        if (act === "lucky-tab") { m.tab = btn.dataset.tab || "host"; m.filter = "all"; m.editingNoteKey = ""; m.confirmDelKey = ""; this.renderModal(); return true; }
+        if (act === "lucky-filter") { m.filter = btn.dataset.filter || "all"; m.editingNoteKey = ""; m.confirmDelKey = ""; this.renderModal(); return true; }
         if (act === "lucky-open-hub") { this.openDiscoverHub("lucky"); return true; }
         if (act === "lucky-set-result") {
           const pid = Number(btn.dataset.postId || 0);
-          const role = btn.dataset.role || "participant";
+          const role = btn.dataset.role === "host" ? "host" : "participant";
           const resVal = btn.dataset.result || "";
           if (pid) {
             if (role === "host") {
               tt.setLuckyResult(pid, role, { announced: resVal === "announced", viewed: true });
               this.toast(resVal === "announced" ? "已标记为已公布" : "已恢复为待公布", "success");
             } else {
-              tt.setLuckyResult(pid, role, { result: resVal });
+              tt.setLuckyResult(pid, role, { result: resVal, viewed: true });
               this.toast(resVal === "won" ? "恭喜！已记录中奖 🎉" : resVal === "lost" ? "已标记未中奖，下次好运" : "已清除结果标记", "success");
             }
             this.renderModal();
@@ -7470,22 +7493,66 @@
         }
         if (act === "lucky-edit-note") {
           const pid = Number(btn.dataset.postId || 0);
-          const role = btn.dataset.role || "participant";
-          const rec = tt.getLuckyRecords().find((r) => Number(r.postId) === pid && r.role === role);
-          const curNote = (rec && rec.note) || "";
-          const nextNote = typeof window !== "undefined" && typeof window.prompt === "function"
-            ? window.prompt("填写奖品或备注（留空清除）", curNote)
-            : null;
-          if (nextNote !== null) {
-            tt.setLuckyResult(pid, role, { note: String(nextNote).trim().slice(0, 60) });
-            this.renderModal();
+          const role = btn.dataset.role === "host" ? "host" : "participant";
+          const key = `${pid}:${role}`;
+          m.editingNoteKey = m.editingNoteKey === key ? "" : key;
+          m.confirmDelKey = "";
+          this.renderModal();
+          setTimeout(() => {
+            const inp = this.modalHost.querySelector("#nsc-lk-note-inp");
+            if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+          }, 0);
+          return true;
+        }
+        if (act === "lucky-save-note") {
+          const pid = Number(btn.dataset.postId || 0);
+          const role = btn.dataset.role === "host" ? "host" : "participant";
+          const inp = this.modalHost.querySelector("#nsc-lk-note-inp");
+          const val = inp ? String(inp.value || "").trim().slice(0, 60) : "";
+          tt.setLuckyResult(pid, role, { note: val });
+          m.editingNoteKey = "";
+          this.toast(val ? "已保存备注" : "已清除备注", "success");
+          this.renderModal();
+          return true;
+        }
+        if (act === "lucky-cancel-note") {
+          m.editingNoteKey = "";
+          this.renderModal();
+          return true;
+        }
+        if (act === "lucky-sync-post") {
+          const pid = Number(btn.dataset.postId || 0);
+          const role = btn.dataset.role === "host" ? "host" : "participant";
+          if (pid) {
+            btn.disabled = true;
+            btn.textContent = "同步中…";
+            ns.api.fetchPost(pid, 1, true).then((post) => {
+              const draw = tt.parseLuckyLinkFromText(post.opMarkdown || post.contentHTML || "");
+              const patch = { title: post.title || `抽奖帖 #${pid}` };
+              if (draw) {
+                Object.assign(patch, {
+                  rawUrl: draw.rawUrl || "",
+                  time: draw.time || 0,
+                  count: draw.count || 1,
+                  start: draw.start || 1,
+                  dedupe: draw.dedupe !== false
+                });
+              }
+              tt.upsertLuckyRecord(Object.assign({ postId: pid, role }, patch), { manual: true });
+              this.toast(draw ? "已同步帖子标题与开奖信息" : "已更新标题（未在主楼检测到 /lucky 链接）", draw ? "success" : "info");
+              if (this.state.modal && this.state.modal.type === "lucky-tracker") this.renderModal();
+              this.renderSidebar();
+            }).catch((err) => {
+              this.toast(`同步失败：${(err && err.message) || err}`, "error");
+              if (this.state.modal && this.state.modal.type === "lucky-tracker") this.renderModal();
+            });
           }
           return true;
         }
         if (act === "lucky-clear-finished") {
           const role = m.tab === "host" ? "host" : "participant";
-          tt.clearFinishedLucky(role);
-          this.toast("已清理当前分组已结束的记录", "info");
+          const removed = tt.clearFinishedLucky(role);
+          this.toast(removed > 0 ? `已清理 ${removed} 条已结束记录` : "当前没有可清理的已结束记录", "info");
           this.renderModal();
           this.renderSidebar();
           return true;
@@ -7497,8 +7564,9 @@
           const isAuthor = this.state.user.signedIn && ((this.state.user.uid > 0 && this.state.user.uid === p.authorUID) || (this.state.user.username && this.state.user.username === p.author));
           tt.upsertLuckyRecord({
             postId: p.id, title: p.title, role: isAuthor ? "host" : (m.tab || "participant"),
+            rawUrl: draw.rawUrl || "",
             time: draw.time, count: draw.count, start: draw.start, dedupe: draw.dedupe
-          });
+          }, { manual: true });
           this.toast("已导入当前抽奖帖", "success");
           this.renderModal();
           this.renderSidebar();
@@ -7508,18 +7576,40 @@
           const inp = this.modalHost.querySelector("#nsc-lk-import-inp");
           const parsed = tt.parseLuckyImportInput((inp && inp.value) || "");
           if (!parsed || !parsed.postId) { this.toast("请粘贴有效的 /lucky?... 链接或帖子 ID", "error"); return true; }
+          const role = m.tab === "host" ? "host" : "participant";
           tt.upsertLuckyRecord({
             postId: parsed.postId,
             title: `抽奖帖 #${parsed.postId}`,
-            role: m.tab || "participant",
+            role,
+            rawUrl: parsed.rawUrl || "",
             time: parsed.time,
             count: parsed.count,
             start: parsed.start,
             dedupe: parsed.dedupe
-          });
-          this.toast(`已加入跟踪：#${parsed.postId}`, "success");
+          }, { manual: true });
+          this.toast(`已加入跟踪：#${parsed.postId}，正在同步标题与开奖时间…`, "success");
           this.renderModal();
           this.renderSidebar();
+          // Hydrate real title & /lucky params asynchronously
+          ns.api.fetchPost(parsed.postId, 1).then((post) => {
+            if (!post) return;
+            const draw = tt.parseLuckyLinkFromText(post.opMarkdown || post.contentHTML || "");
+            const isAuthor = this.state.user.signedIn && ((this.state.user.uid > 0 && this.state.user.uid === post.authorUID) || (this.state.user.username && this.state.user.username === post.author));
+            const nextRole = isAuthor ? "host" : role;
+            if (nextRole !== role) tt.removeLuckyRecord(parsed.postId, role);
+            tt.upsertLuckyRecord({
+              postId: parsed.postId,
+              title: post.title || `抽奖帖 #${parsed.postId}`,
+              role: nextRole,
+              rawUrl: (draw && draw.rawUrl) || parsed.rawUrl || "",
+              time: (draw && draw.time) || parsed.time || 0,
+              count: (draw && draw.count) || parsed.count || 1,
+              start: (draw && draw.start) || parsed.start || 1,
+              dedupe: draw ? draw.dedupe : parsed.dedupe
+            }, { manual: true });
+            if (this.state.modal && this.state.modal.type === "lucky-tracker") this.renderModal();
+            this.renderSidebar();
+          }).catch(() => {});
           return true;
         }
         if (act === "lucky-open-post") {
@@ -7528,17 +7618,27 @@
           return true;
         }
         if (act === "lucky-del") {
-          const pid = btn.dataset.postId;
-          const role = btn.dataset.role;
-          const rec = tt.getLuckyRecords().find((r) => String(r.postId) === String(pid) && r.role === role);
+          const pid = Number(btn.dataset.postId || 0);
+          const role = btn.dataset.role === "host" ? "host" : "participant";
+          const key = `${pid}:${role}`;
+          const rec = tt.getLuckyRecords().find((r) => Number(r.postId) === pid && (r.role === "host" ? "host" : "participant") === role);
           const isDueUnannounced = rec && rec.role === "host" && rec.time > 0 && Date.now() >= rec.time && !rec.announced;
-          if (isDueUnannounced && typeof window !== "undefined" && typeof window.confirm === "function") {
-            if (!window.confirm(`「${rec.title || `#${pid}`}」已到开奖时间但尚未公布名单，确定从跟踪列表删除吗？（不会删除原帖）`)) {
-              return true;
-            }
+          if (isDueUnannounced && m.confirmDelKey !== key) {
+            m.confirmDelKey = key;
+            this.toast("再次点击「确认删除」将从列表移除（不删原帖）", "info");
+            this.renderModal();
+            clearTimeout(this._luckyDelTimer);
+            this._luckyDelTimer = setTimeout(() => {
+              if (this.state.modal && this.state.modal.type === "lucky-tracker" && this.state.modal.confirmDelKey === key) {
+                this.state.modal.confirmDelKey = "";
+                this.renderModal();
+              }
+            }, 4000);
+            return true;
           }
+          m.confirmDelKey = "";
           tt.removeLuckyRecord(pid, role);
-          this.toast("已从抽奖跟踪列表移除", "info");
+          this.toast("已从抽奖跟踪列表移除（不再自动加回）", "info");
           this.renderModal();
           this.renderSidebar();
           return true;
@@ -7910,11 +8010,26 @@
                 else if (due) { status = "已开奖"; cardCls = "is-due"; }
               }
               const countdown = tt.formatLuckyCountdown(r.time, now);
-              const url = tt.buildLuckyLink(r, r.postId);
-              const resultBtns = r.role === "host"
-                ? `<button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px" data-modal-action="lucky-set-result" data-post-id="${r.postId}" data-role="${r.role}" data-result="${r.announced ? "pending" : "announced"}">${r.announced ? "取消已公布" : "标已公布"}</button>`
-                : `<button type="button" class="nsc-btn ${r.result === "won" ? "active" : "ghost"} sm" style="height:22px;padding:0 6px;font-size:11px;color:${r.result === "won" ? "var(--accent)" : ""}" data-modal-action="lucky-set-result" data-post-id="${r.postId}" data-role="${r.role}" data-result="${r.result === "won" ? "" : "won"}">中奖</button>
-                   <button type="button" class="nsc-btn ${r.result === "lost" ? "active" : "ghost"} sm" style="height:22px;padding:0 6px;font-size:11px" data-modal-action="lucky-set-result" data-post-id="${r.postId}" data-role="${r.role}" data-result="${r.result === "lost" ? "" : "lost"}">未中</button>`;
+              const roleNorm = r.role === "host" ? "host" : "participant";
+              const rowKey = `${r.postId}:${roleNorm}`;
+              const url = tt.buildLuckyLink(r, r.postId, false);
+              const isEditingNote = m.editingNoteKey === rowKey;
+              const isConfirmDel = m.confirmDelKey === rowKey;
+              const needsSync = !r.time || /^抽奖帖 #\d+$/.test(String(r.title || ""));
+              const resultBtns = roleNorm === "host"
+                ? `<button type="button" class="nsc-btn ${r.announced ? "is-won" : "ghost"} sm" style="height:22px;padding:0 6px;font-size:11px" data-modal-action="lucky-set-result" data-post-id="${r.postId}" data-role="${roleNorm}" data-result="${r.announced ? "pending" : "announced"}">${r.announced ? "已公布" : "标已公布"}</button>`
+                : `<button type="button" class="nsc-btn ${r.result === "won" ? "is-won" : "ghost"} sm" style="height:22px;padding:0 6px;font-size:11px" data-modal-action="lucky-set-result" data-post-id="${r.postId}" data-role="${roleNorm}" data-result="${r.result === "won" ? "" : "won"}">中奖</button>
+                   <button type="button" class="nsc-btn ${r.result === "lost" ? "is-lost" : "ghost"} sm" style="height:22px;padding:0 6px;font-size:11px" data-modal-action="lucky-set-result" data-post-id="${r.postId}" data-role="${roleNorm}" data-result="${r.result === "lost" ? "" : "lost"}">未中</button>`;
+              const noteEditorHTML = isEditingNote
+                ? `<div class="nsc-lucky-note-edit">
+                    <input id="nsc-lk-note-inp" class="nsc-input" maxlength="60" value="${esc(r.note || "")}" placeholder="填写奖品或备注（留空清除）">
+                    <button type="button" class="nsc-btn primary sm" style="height:26px;padding:0 9px;font-size:11px" data-modal-action="lucky-save-note" data-post-id="${r.postId}" data-role="${roleNorm}">保存</button>
+                    <button type="button" class="nsc-btn sm" style="height:26px;padding:0 8px;font-size:11px" data-modal-action="lucky-cancel-note">取消</button>
+                  </div>`
+                : "";
+              const luckyLinkHTML = url
+                ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px" title="打开原站开奖结果页（已自动放行原站）">开奖页</a>`
+                : `<button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px" data-modal-action="lucky-sync-post" data-post-id="${r.postId}" data-role="${roleNorm}" title="从原帖重新解析开奖链接与时间">解析开奖</button>`;
               return `<div class="nsc-lucky-card ${cardCls}">
                 <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
                   <button type="button" class="nsc-list-author-btn" style="font-size:13px;font-weight:600;text-align:left;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" data-modal-action="lucky-open-post" data-post-id="${r.postId}">${esc(r.title || `抽奖帖 #${r.postId}`)}</button>
@@ -7924,11 +8039,13 @@
                   <span>#${r.postId} · ${r.count} 名 · ${esc(countdown)}${r.note ? ` · <span class="nsc-lucky-note">${esc(r.note)}</span>` : ""}</span>
                   <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap">
                     ${resultBtns}
-                    <button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px" data-modal-action="lucky-edit-note" data-post-id="${r.postId}" data-role="${r.role}" title="记录奖品或备注">备注</button>
-                    <a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px">开奖页</a>
-                    <button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px;color:var(--danger)" data-modal-action="lucky-del" data-post-id="${r.postId}" data-role="${r.role}" title="从跟踪列表删除（不会删除原帖）">删除</button>
+                    <button type="button" class="nsc-btn ${isEditingNote ? "active" : "ghost"} sm" style="height:22px;padding:0 6px;font-size:11px" data-modal-action="lucky-edit-note" data-post-id="${r.postId}" data-role="${roleNorm}" title="记录奖品或备注">备注</button>
+                    ${needsSync && url ? `<button type="button" class="nsc-btn ghost sm" style="height:22px;padding:0 6px;font-size:11px" data-modal-action="lucky-sync-post" data-post-id="${r.postId}" data-role="${roleNorm}">同步</button>` : ""}
+                    ${luckyLinkHTML}
+                    <button type="button" class="nsc-btn ${isConfirmDel ? "danger is-confirm-del" : "ghost"} sm" style="height:22px;padding:0 6px;font-size:11px;color:${isConfirmDel ? "" : "var(--danger)"}" data-modal-action="lucky-del" data-post-id="${r.postId}" data-role="${roleNorm}" title="从跟踪列表删除（不会删除原帖）">${isConfirmDel ? "确认?" : "删除"}</button>
                   </div>
                 </div>
+                ${noteEditorHTML}
               </div>`;
             }).join("")
           : `<div class="nsc-empty" style="height:110px"><p style="margin:0;font-size:12.5px">${filter !== "all" ? "当前筛选下暂无记录" : tab === "host" ? "暂无我发起的抽奖记录" : "暂无参与的抽奖记录"}</p></div>`;

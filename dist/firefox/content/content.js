@@ -21,6 +21,11 @@
       path.startsWith("/jump") ||
       path.startsWith("/setting") ||
       path.startsWith("/credit") ||
+      path.startsWith("/lucky") ||
+      path.startsWith("/vote") ||
+      path.startsWith("/poll") ||
+      path.startsWith("/report") ||
+      path.startsWith("/feedback") ||
       path.startsWith("/new-discussion") ||
       path.startsWith("/award") ||
       path.startsWith("/progress") ||

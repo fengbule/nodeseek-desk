@@ -1,6 +1,6 @@
 {
   "name": "nodeseek-desk",
-  "version": "2.10.5",
+  "version": "2.10.6",
   "private": true,
   "description": "NodeSeek Desk — 极简三栏工作台油猴脚本与浏览器扩展（Chrome & Firefox MV3）。",
   "scripts": {

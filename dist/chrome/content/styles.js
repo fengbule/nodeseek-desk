@@ -2066,6 +2066,27 @@ button.nsc-poll-opt.is-selected { border-color: var(--accent); background: var(-
   background: var(--bg-active);
   display: inline-block;
 }
+.nsc-lucky-note-edit {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+}
+.nsc-lucky-note-edit .nsc-input { height: 26px; font-size: 11.5px; flex: 1; min-width: 0; }
+.nsc-btn.is-won {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+.nsc-btn.is-lost {
+  background: var(--bg-active);
+  border-color: var(--border-strong);
+  color: var(--fg);
+  font-weight: 600;
+}
 .nsc-pop-dm-row {
   display: flex;
   gap: 6px;

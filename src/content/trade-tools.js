@@ -769,8 +769,14 @@
     return n < 1e11 ? Math.round(n * 1000) : Math.round(n);
   }
 
-  function buildLuckyLink(cfg, postId) {
-    const time = luckyNormalizeTimestamp(cfg.time) || (Date.now() + 24 * 3600 * 1000);
+  function buildLuckyLink(cfg, postId, allowDefaultTime = false) {
+    if (cfg && cfg.rawUrl && /^https?:\/\/www\.nodeseek\.com\/lucky\?/i.test(cfg.rawUrl)) {
+      const cleanRaw = String(cfg.rawUrl).replace(/&amp;/gi, "&").trim();
+      if (!postId || cleanRaw.includes(`post=${postId}`)) return cleanRaw;
+    }
+    const norm = luckyNormalizeTimestamp(cfg && cfg.time);
+    const time = norm || (allowDefaultTime ? Date.now() + 24 * 3600 * 1000 : 0);
+    if (!time) return "";
     const q = [
       ["post", postId],
       ["time", time],
@@ -809,20 +815,22 @@
     if (show.count !== false) {
       lines.push(`中奖人数：${Math.max(1, Math.floor(Number(cfg.count) || 1))} 人`);
     }
-    lines.push(`开奖链接：[点此查看](${buildLuckyLink(cfg, postId)})`);
+    lines.push(`开奖链接：[点此查看](${buildLuckyLink(cfg, postId, true)})`);
     return lines.join("\n");
   }
 
   function parseLuckyLinkFromText(text) {
-    const s = String(text || "");
-    const m = s.match(/https?:\/\/[^\s)]*\/lucky\?[^\s)]*/) || s.match(/\/lucky\?[^\s)]*/);
+    const s = String(text || "").replace(/&amp;/gi, "&");
+    const m = s.match(/https?:\/\/[^\s)"'<>]*\/lucky\?[^\s)"'<>]*/) || s.match(/\/lucky\?[^\s)"'<>]*/);
     if (!m) return null;
     try {
-      const u = new URL(m[0], ns.BASE_URL || "https://www.nodeseek.com");
+      const cleaned = m[0].replace(/[.,;]+$/, "");
+      const u = new URL(cleaned, ns.BASE_URL || "https://www.nodeseek.com");
       const postId = Number(u.searchParams.get("post") || 0);
       if (!postId) return null;
       return {
         postId,
+        rawUrl: u.toString(),
         time: luckyNormalizeTimestamp(u.searchParams.get("time")),
         count: Math.max(1, Number(u.searchParams.get("count") || 1)),
         start: Math.max(0, Number(u.searchParams.get("start") || 1)),
@@ -849,7 +857,28 @@
     return { title: newTitle, content: `${String(body || "").trim()}${block}` };
   }
 
+  const LUCKY_DISMISSED_KEY = "nsc_lucky_dismissed_v1";
   let _luckyCache = null;
+  let _luckyDismissedCache = null;
+
+  function getLuckyDismissedSet() {
+    if (_luckyDismissedCache !== null) return _luckyDismissedCache;
+    const arr = readLS(LUCKY_DISMISSED_KEY, []);
+    _luckyDismissedCache = new Set(Array.isArray(arr) ? arr.map(String) : []);
+    return _luckyDismissedCache;
+  }
+
+  function saveLuckyDismissedSet(set) {
+    _luckyDismissedCache = set;
+    writeLS(LUCKY_DISMISSED_KEY, Array.from(set).slice(-200));
+  }
+
+  function isLuckyDismissed(postId, role) {
+    const pid = Number(postId || 0);
+    if (!pid) return false;
+    const s = getLuckyDismissedSet();
+    return s.has(`${pid}:${role || "participant"}`) || s.has(`${pid}:*`);
+  }
 
   function getLuckyRecords() {
     if (_luckyCache !== null) return _luckyCache;
@@ -863,12 +892,19 @@
     writeLS(STORAGE_KEYS.luckyRecords, _luckyCache);
   }
 
-  function upsertLuckyRecord(rec) {
+  function upsertLuckyRecord(rec, opts = {}) {
     if (!rec || !rec.postId) return;
-    const list = getLuckyRecords().slice();
     const pid = Number(rec.postId);
-    const idx = list.findIndex((r) => Number(r.postId) === pid && r.role === rec.role);
-    const merged = Object.assign({ createdAt: Date.now(), viewed: false, announced: false }, idx >= 0 ? list[idx] : {}, rec, { postId: pid });
+    const role = rec.role === "host" ? "host" : "participant";
+    if (opts.manual) {
+      const ds = getLuckyDismissedSet();
+      if (ds.delete(`${pid}:${role}`) || ds.delete(`${pid}:*`)) saveLuckyDismissedSet(ds);
+    } else if (isLuckyDismissed(pid, role)) {
+      return;
+    }
+    const list = getLuckyRecords().slice();
+    const idx = list.findIndex((r) => Number(r.postId) === pid && (r.role === "host" ? "host" : "participant") === role);
+    const merged = Object.assign({ createdAt: Date.now(), viewed: false, announced: false }, idx >= 0 ? list[idx] : {}, rec, { postId: pid, role });
     if (idx >= 0) list[idx] = merged;
     else list.unshift(merged);
     saveLuckyRecords(list.slice(0, 80));
@@ -876,7 +912,11 @@
 
   function removeLuckyRecord(postId, role) {
     const pid = Number(postId);
-    saveLuckyRecords(getLuckyRecords().filter((r) => !(Number(r.postId) === pid && (!role || r.role === role))));
+    const normRole = role ? (role === "host" ? "host" : "participant") : "";
+    const ds = getLuckyDismissedSet();
+    ds.add(`${pid}:${normRole || "*"}`);
+    saveLuckyDismissedSet(ds);
+    saveLuckyRecords(getLuckyRecords().filter((r) => !(Number(r.postId) === pid && (!normRole || (r.role === "host" ? "host" : "participant") === normRole))));
   }
 
   function markLuckyViewed(postId) {
@@ -914,13 +954,16 @@
 
   function clearFinishedLucky(role = "") {
     const now = Date.now();
-    const list = getLuckyRecords().filter((r) => {
+    const prev = getLuckyRecords();
+    const list = prev.filter((r) => {
       if (role && r.role !== role) return true;
       const isHostDone = r.role === "host" && Boolean(r.announced);
       const isPartDone = r.role !== "host" && (r.result === "lost" || r.result === "won" || (r.time > 0 && now > r.time + 7 * 86400000 && r.viewed));
       return !(isHostDone || isPartDone);
     });
-    saveLuckyRecords(list);
+    const removed = prev.length - list.length;
+    if (removed > 0) saveLuckyRecords(list);
+    return removed;
   }
 
   function getLuckyStats(records = null, now = Date.now()) {
@@ -1048,6 +1091,7 @@
     parseLuckyLinkFromText,
     buildLuckyAnnounce,
     getLuckyRecords,
+    isLuckyDismissed,
     upsertLuckyRecord,
     removeLuckyRecord,
     markLuckyViewed,
